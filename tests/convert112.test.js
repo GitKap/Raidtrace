@@ -24,6 +24,8 @@ const log = [
   L("10:05.500", "Something entirely new happens here."),
   L("10:05.700", "Lucifron attacks. You absorb all the damage."),
   L("10:05.800", "Lucifron's Shadow Shock was resisted by Brannoc."),
+  L("10:05.900", "Corvin is killed by Demonic Sacrifice."),
+  L("10:05.950", "Fang gains 35 Happiness from Corvin's Feed Pet Effect."),
   L("10:06.000", "Lucifron dies."),
 ].join("\r\n") + "\r\n";
 
@@ -52,6 +54,8 @@ check(/SPELL_ENERGIZE,.*"Brannoc-".*"Brannoc-".*"Mana Spring".*,45\.0000,0\.0000
 check(/SPELL_AURA_REMOVED,Player-.*"Ayla-".*"Ayla-".*,17538,"Elixir of the Mongoose",0x1,BUFF$/.test(line(/21:10:05\.000/)), "buff fades from you");
 check(/SWING_MISSED,Creature-.*"Lucifron".*"Ayla-",0x511,0x0,ABSORB,nil,0,0$/.test(line(/21:10:05\.700/)), "full absorb carries amount and crit fields");
 check(/SPELL_MISSED,.*"Shadow Shock",0x20,RESIST,nil,0$/.test(line(/21:10:05\.800/)), "full resist carries an amount field");
+check(/SPELL_INSTAKILL,Player-.*"Corvin-".*,Player-.*"Corvin-".*"Demonic Sacrifice"/.test(line(/21:10:05\.900/)), "instakill names the victim as source too");
+check(!line(/21:10:05\.950/), "pet happiness not written");
 check(/UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Creature-.*"Lucifron"/.test(line(/21:10:06\.000/)), "death");
 
 // the whole pipeline: 1.12 in, fight found, pre-pull buffs written again at the pull

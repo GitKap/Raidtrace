@@ -501,6 +501,7 @@ IGNORE||Your %s reputation has %*
         case "SPELL_HEAL": case "SPELL_PERIODIC_HEAL":
           line = `${t.ev},${unit(v.S)},${unit(v.D)},${spell(v.P)},${ADV},${v.A},${v.A},0,${tr.absorbed},${t.crit ? 1 : "nil"}`; break;
         case "SPELL_ENERGIZE": {
+          if (v.W === "Happiness") break;   // pet happiness: no such resource in the newer format (4 = combo points)
           const pt = POWER[v.W] !== undefined ? POWER[v.W] : 0;
           if (pt === -2) { line = `SPELL_PERIODIC_HEAL,${unit(v.S)},${unit(v.D)},${spell(v.P)},${ADV},${v.A},${v.A},0,0,nil`; break; }
           const ev = auraKind.has(v.D + "|" + v.P) ? "SPELL_PERIODIC_ENERGIZE" : "SPELL_ENERGIZE";
@@ -527,7 +528,8 @@ IGNORE||Your %s reputation has %*
         case "PARTY_KILL":
           line = `PARTY_KILL,${unit(v.S)},${unit(v.D)}`; break;
         case "SPELL_INSTAKILL":
-          line = `SPELL_INSTAKILL,${NIL},${unit(v.D)},${spell(v.P)}`; break;
+          // the 1.14 client names the victim as both source and target (Demonic Sacrifice, Elemental Fire)
+          line = `SPELL_INSTAKILL,${unit(v.D)},${unit(v.D)},${spell(v.P)}`; break;
         case "SPELL_CAST_SUCCESS":
           lastCast.set(v.S, [r.ts, v.P]);
           line = `SPELL_CAST_SUCCESS,${unit(v.S)},${v.D ? unit(v.D) : NIL},${spell(v.P)},${ADV}`; break;
