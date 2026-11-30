@@ -70,7 +70,7 @@ RaidScribeDB = {
 const db = LF.parseLuaSaved(saved);
 check(db.RaidScribeDB.sessions[0].ev.length === 4 && db.RaidScribeDB.opt.chat === false, "SavedVariables parsed");
 const r3 = LF.forge(log, { realm: "Testrealm", year: 2026, raidscribe: db });
-check(r3.encounters.length === 1 && r3.encounters[0].from === "RaidScribe" && r3.encounters[0].kill, "fight taken from RaidScribe");
+check(r3.encounters.length === 1 && r3.encounters[0].from === "log+RaidScribe" && r3.encounters[0].kill, "fight confirmed by RaidScribe " + JSON.stringify(r3.encounters));
 const en3 = r3.enriched.split("\r\n").filter(l => l.startsWith("11/29 19:10:00.000  SPELL_AURA_APPLIED")).map(l => l.split(",")[10]);
 check(en3.length === 1 && en3[0] === '"Flask of the Titans"', "pull snapshot overrides the log's guess " + JSON.stringify(en3));
 

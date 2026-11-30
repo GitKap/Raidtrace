@@ -52,5 +52,25 @@ pull (`?`) who is seen again within 15 s counts as wearing at the pull what they
 
 ## 1.12 client
 
-No evidence that WCL accepts 1.12 text logs. A 1.12 → modern-format translation would have to invent GUIDs
-(from names, plus RaidScribe's roster and pet data). MVP, to be tested against WCL.
+LogForge rewrites a 1.12 text log in the 1.14 format (`LogForge/convert112.js`), then treats it like a 1.14 log
+(realm, encounters, enriched buffs). How:
+
+- **Lines**: every combat-log template of the 1.12 English client (its GlobalStrings) is matched, most specific
+  first; "You"/"your" are the author (RaidScribe's character, or the name typed in). Trailers such as
+  `(300 resisted)`, `(51 blocked)`, `(glancing)` fill the matching fields. A real 165,000-line Molten Core night:
+  every line understood, about 2 s.
+- **Units**: players get `Player-1-<hash of the name>`; creatures `Creature-0-1-0-0-<NPC id>-<n>` with the real
+  NPC id when the name is in the table (so bosses are recognised), `<n>` changes after each death of that name;
+  pets (from RaidScribe's PET events, or names that only use pet spells) get `Pet-…` and a `SPELL_SUMMON` from
+  their owner when first seen. Without RaidScribe, an unknown one-word name counts as a player.
+- **Spells**: the id of a spell with the same name (class spells first, highest rank), with its school.
+- **What 1.12 cannot give**: who cast a buff or debuff (buffs get the target as caster, debuffs none), overheal,
+  which of several same-named mobs was hit (they share one GUID per pull), the interrupting spell (taken from the
+  source's last Kick/Pummel/… cast), unit health and positions.
+- **Fights**: detected from the log (first blow either way between boss and raid, boss death, timeouts);
+  RaidScribe confirms them and adds wipes the log cannot tell apart. Checked on a real night: all 10 Molten Core
+  kills with the right times; Ragnaros raid DPS within 6 % of a separate report made from the same log (that one counts fewer targets).
+- **Untested**: whether Warcraft Logs accepts a log converted from 1.12.
+
+The name tables (`LogForge/tables112.js`) are built by `tools/build_tables112.py` from a vanilla (build 5875)
+world database export.

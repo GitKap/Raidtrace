@@ -1,0 +1,60 @@
+// node tests/convert112.test.js : 1.12 text log -> modern format, on synthetic lines with made-up names
+"use strict";
+const C = require("../LogForge/convert112.js");
+const LF = require("../LogForge/logforge.js");
+
+let ok = true;
+const check = (cond, what) => { console.log((cond ? "ok   " : "FAIL ") + what); ok = ok && cond; };
+
+const L = (t, body) => `11/29 21:${t}  ${body}`;
+const log = [
+  L("00:00.000", "Brannoc gains Flask of Supreme Power."),
+  L("00:01.000", "You gain Elixir of the Mongoose."),
+  L("10:00.000", "You hit Lucifron for 100."),
+  L("10:00.500", "Brannoc's Fireball crits Lucifron for 1500 Fire damage. (300 resisted)"),
+  L("10:01.000", "Lucifron's Shadow Shock hits you for 800 Shadow damage."),
+  L("10:01.500", "Lucifron is afflicted by Sunder Armor (2)."),
+  L("10:02.000", "Fang's Bite hits Lucifron for 50."),
+  L("10:02.500", "Alzzin's Minion hits Brannoc for 11. (glancing)"),
+  L("10:03.000", "You gain 300 health from Brannoc's Renew."),
+  L("10:03.500", "You attack. Lucifron parries."),
+  L("10:04.000", "Corvin's Auto Shot hits Lucifron for 400."),
+  L("10:04.500", "Brannoc gains 45 Mana from Brannoc's Mana Spring."),
+  L("10:05.000", "Elixir of the Mongoose fades from you."),
+  L("10:05.500", "Something entirely new happens here."),
+  L("10:06.000", "Lucifron dies."),
+].join("\r\n") + "\r\n";
+
+const rs = LF.parseLuaSaved(`RaidScribeDB = { ["sessions"] = { { ["char"] = "Ayla", ["client"] = "1.12", ["ev"] = {
+  "1.0|ROSTER|enter|Ayla:Priest,1,1,0;Brannoc:Mage,1,1,0;Corvin:Hunter,1,1,0",
+  "1.0|PET|Corvin|Fang",
+} } } }`);
+const r = C.convert112(log, { raidscribe: rs });
+const out = r.text.split("\r\n").filter(Boolean);
+const line = re => out.find(l => re.test(l)) || "";
+
+check(r.me === "Ayla", "author taken from RaidScribe");
+check(/^11\/29 21:00:00\.000  COMBAT_LOG_VERSION,9,/.test(out[0]), "modern header first, stamped with the first line");
+check(r.stats.unknown === 1 && r.stats.topUnknown[0][0].startsWith("Something entirely new"), "unknown line counted, not written");
+check(/SWING_DAMAGE,Player-1-[0-9A-F]{8},"Ayla-",0x511,0x0,Creature-0-1-0-0-12118-\w{10},"Lucifron",0x10a48,0x0,.*,100,100,-1,1,0,0,0,nil,nil,nil$/.test(line(/21:10:00\.000/)), "own melee hit: author flags 0x511, Lucifron's NPC id");
+check(/SPELL_DAMAGE,.*"Brannoc-",.*,25306,"Fireball",0x4,.*,1500,1500,-1,4,300,0,0,1,nil,nil$/.test(line(/21:10:00\.500/)), "spell crit with school and resisted trailer");
+check(/SPELL_DAMAGE,Creature-.*"Lucifron".*"Ayla-".*,16583,"Shadow Shock",0x20,/.test(line(/21:10:01\.000/)), "\"you\" as target");
+check(/SPELL_AURA_APPLIED_DOSE,0000000000000000,nil,0x80000000,0x80000000,Creature-.*"Lucifron".*"Sunder Armor",0x1,DEBUFF,2$/.test(line(/21:10:01\.500/)), "debuff stack, no source");
+check(/SPELL_SUMMON,Player-.*"Corvin-".*,Pet-0-1-0-0-0-\w{10},"Fang",0x1114,0x0,883,"Call Pet",0x1$/.test(line(/SPELL_SUMMON/)), "pet linked to its owner by a summon line");
+check(/SPELL_DAMAGE,Pet-.*"Fang",0x1114,/.test(line(/21:10:02\.000  SPELL_DAMAGE/)), "pet's own attack");
+check(/SWING_DAMAGE,Creature-0-1-0-0-11460-\w{10},"Alzzin's Minion",.*,11,11,-1,1,0,0,0,nil,1,nil$/.test(line(/21:10:02\.500/)), "creature named \"X's Y\" swinging, glancing");
+check(/SPELL_PERIODIC_HEAL,.*"Brannoc-".*"Ayla-".*,25315,"Renew",0x2,.*,300,300,0,0,nil$/.test(line(/21:10:03\.000/)), "periodic heal on you");
+check(/SWING_MISSED,.*"Ayla-".*"Lucifron".*,PARRY,nil$/.test(line(/21:10:03\.500/)), "your attack parried");
+check(/RANGE_DAMAGE,.*"Corvin-".*,75,"Auto Shot",0x1,/.test(line(/21:10:04\.000/)), "Auto Shot as ranged damage");
+check(/SPELL_ENERGIZE,.*"Brannoc-".*"Brannoc-".*"Mana Spring".*,45\.0000,0\.0000,0,0$/.test(line(/21:10:04\.500/)), "mana gain");
+check(/SPELL_AURA_REMOVED,Player-.*"Ayla-".*"Ayla-".*,17538,"Elixir of the Mongoose",0x1,BUFF$/.test(line(/21:10:05\.000/)), "buff fades from you");
+check(/UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Creature-.*"Lucifron"/.test(line(/21:10:06\.000/)), "death");
+
+// the whole pipeline: 1.12 in, fight found, pre-pull buffs written again at the pull
+const f = LF.forge(log, { realm: "Testrealm", year: 2026, raidscribe: rs });
+check(f.client === "1.12" && f.encounters.length === 1 && f.encounters[0].id === 663 && f.encounters[0].kill, "forge: Lucifron kill from a 1.12 log");
+const atPull = f.enriched.split("\r\n").filter(l => l.startsWith("11/29 21:10:00.000  SPELL_AURA_APPLIED")).map(l => l.split(",")[10]);
+check(atPull.includes('"Flask of Supreme Power"') && atPull.includes('"Elixir of the Mongoose"'), "forge: pre-pull buffs re-applied " + JSON.stringify(atPull));
+check(f.plain.includes('"Ayla-Testrealm"'), "forge: realm added");
+
+process.exit(ok ? 0 : 1);

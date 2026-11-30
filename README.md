@@ -10,9 +10,9 @@ what you recorded into logs that analysis sites can read.
 | Folder | What |
 |---|---|
 | `RaidScribe/` | The addon. One Lua file for both clients (`RaidScribe.toc` = 1.12, `RaidScribe_Vanilla.toc` = 1.14). |
-| `LogForge/` | Offline converter: open `LogForge.html` in a browser. Reads your combat log and RaidScribe's saved data, writes a plain and an enriched log. Nothing is uploaded anywhere. Built from `logforge.js` + `LogForge.src.html` by `python3 tools/build_logforge.py`. |
+| `LogForge/` | Offline converter: open `LogForge.html` in a browser. Reads your combat log (1.14, or 1.12 which it rewrites in the newer format) and RaidScribe's saved data, writes a plain and an enriched log. Nothing is uploaded anywhere. Built from `tables112.js` + `convert112.js` + `logforge.js` + `LogForge.src.html` by `python3 tools/build_logforge.py`. |
 | `docs/` | [Data format](docs/FORMAT.md), [notes on Warcraft Logs](docs/WCL-NOTES.md). |
-| `tests/` | `python tests/rs_sim.py` runs the addon on a stubbed WoW API as both clients (needs `pip install lupa`); `node tests/logforge.test.js` tests LogForge. |
+| `tests/` | `python tests/rs_sim.py` runs the addon on a stubbed WoW API as both clients (needs `pip install lupa`); `node tests/logforge.test.js` and `node tests/convert112.test.js` test LogForge. |
 
 ## What the plain combat log misses (and RaidScribe records)
 
@@ -27,4 +27,4 @@ Chat recording is an option in game and off by default.
 
 - Consumables/buff snapshot at every pull and buff changes during fights, both clients.
 - In-game consumables window and text export.
-- LogForge: 1.14 logs → encounter-start aura state for Warcraft Logs; 1.12 logs → modern combat log format (MVP).
+- LogForge: confirm that Warcraft Logs accepts logs converted from 1.12.

@@ -38,7 +38,8 @@
 
   <section class="card">
     <label for="log">Combat log</label>
-    <p class="hint">WoWCombatLog.txt from the 1.14 client (Advanced Combat Logging on).</p>
+    <p class="hint">WoWCombatLog.txt from the 1.14 client (Advanced Combat Logging on), or from the 1.12 client: a 1.12 log
+      is rewritten in the newer format first.</p>
     <input type="file" id="log" accept=".txt,text/plain">
   </section>
 
@@ -53,6 +54,7 @@
     <div class="row">
       <div><label for="realm">Realm</label><input type="text" id="realm" placeholder="e.g. YourRealm"><p class="hint">Added to names that have none.</p></div>
       <div><label for="year">Year of the log</label><input type="number" id="year"><p class="hint">The log has no year.</p></div>
+      <div><label for="me">Your character (1.12 logs)</label><input type="text" id="me" placeholder="e.g. Ayla"><p class="hint">A 1.12 log says "You"; RaidScribe data fills this in.</p></div>
     </div>
     <div class="actions">
       <button id="go" disabled>Forge</button><span id="status"></span>
@@ -94,7 +96,7 @@
       if ($("rs").files[0]) raidscribe = LogForge.parseLuaSaved(await $("rs").files[0].text());
       $("status").textContent = "Forging…";
       await new Promise(r => setTimeout(r, 20));
-      out = LogForge.forge(text, { realm: $("realm").value, year: +$("year").value, raidscribe });
+      out = LogForge.forge(text, { realm: $("realm").value, year: +$("year").value, raidscribe, me: $("me").value.trim() || undefined });
       const tb = $("fights").querySelector("tbody");
       tb.textContent = "";
       for (const e of out.encounters || []) {

@@ -168,13 +168,16 @@
   function readRaidScribe(db) {
     const sessions = (db && db.RaidScribeDB && db.RaidScribeDB.sessions) || [];
     const pulls = [], snaps = [], yells = [];
+    let sid = 0;
     for (const s of Array.isArray(sessions) ? sessions : Object.values(sessions)) {
+      sid++;
       let open = null, unseen = null;   // unseen: name -> snap of a player out of sight at the pull
       for (const raw of s.ev || []) {
         const p = String(raw).split("|");
         const t = parseFloat(p[0]), k = p[1];
         const list = () => (p[3] ? p[3].split(";").map(a => a.trim()).filter(Boolean) : []);
-        if (k === "PULL") { open = { t, boss: p[2] }; pulls.push(open); unseen = new Map(); }
+        if (k === "PULL") { open = { t, boss: p[2], minHp: parseFloat(p[3]), sid }; pulls.push(open); unseen = new Map(); }
+        else if (k === "HP" && open && p[2] === open.boss) open.minHp = Math.min(open.minHp, parseFloat(p[3]));
         else if (k === "END" && open) { open.end = t; open.endPct = parseFloat(p[3]); open = null; unseen = null; }
         else if (k === "AURAS" && p[4] === "pull") {
           const snap = { t, name: p[2], list: p[3] === "?" ? null : list() };
@@ -194,7 +197,16 @@
       pl.kill = pl.endPct === 0 ||
         (pl.enc && pl.enc.id === 671 && yells.some(y => y.t >= pl.t && y.t <= (pl.end || pl.t) + 30 && /submit/i.test(y.text)));
     }
-    return { pulls: pulls.filter(p => p.enc && p.end), snaps };
+    // a boss only targeted (never hurt), or its corpse clicked after the kill, is no fight
+    const killed = new Set();
+    const real = pulls.filter(p => {
+      if (!p.enc || !p.end) return false;
+      if (!(p.minHp < 100) && p.endPct !== 0) return false;
+      if (killed.has(p.sid + ":" + p.enc.id)) return false;
+      if (p.kill) killed.add(p.sid + ":" + p.enc.id);
+      return true;
+    });
+    return { pulls: real, snaps };
   }
 
   // ---------- encounters from the log alone ----------
@@ -232,9 +244,11 @@
         const hit = BY_NPC[n];
         if (hit && active.has(hit.enc.id)) { const st = active.get(hit.enc.id); st.last = r.t; st.iLast = i; }
       }
-      const hit = BY_NPC[dst];
-      if (hit && HOSTILE.test(r.ev) && (hit.isBoss || hit.enc.startOnAdds) && !active.has(hit.enc.id) &&
-          (f[0].startsWith("Player-") || f[0].startsWith("Pet-"))) {
+      // a fight starts with the first blow either way between the boss (or an add that starts it) and the raid
+      const friendly = g => g.startsWith("Player-") || g.startsWith("Pet-");
+      let hit = BY_NPC[dst];
+      if (!(hit && friendly(f[0]))) hit = friendly(f[4]) ? BY_NPC[src] : null;
+      if (hit && HOSTILE.test(r.ev) && (hit.isBoss || hit.enc.startOnAdds) && !active.has(hit.enc.id)) {
         const lk = lockout.get(hit.enc.id);
         if (lk && r.t - lk < 120) continue;
         active.set(hit.enc.id, { enc: hit.enc, start: r.t, last: r.t, iStart: i, iLast: i, dead: new Set() });
@@ -254,17 +268,29 @@
   }
 
   // ---------- main ----------
-  // opts: { realm, year, raidscribe (parsed SavedVariables), size }
+  // opts: { realm, year, raidscribe (parsed SavedVariables), size, me (1.12: the log author's name) }
   function forge(text, opts) {
     opts = opts || {};
     const eol = text.includes("\r\n") ? "\r\n" : "\n";
     let body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-    const lines = body.split(/\r?\n/);
+    let lines = body.split(/\r?\n/);
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
     const notes = [];
     const modern = /COMBAT_LOG_VERSION/.test(lines[0] || "");
+    let client = "1.14";
     if (!modern) {
-      return { client: "1.12", plain: null, enriched: null, notes: ["1.12 logs are not supported yet."] };
+      // 1.12 text log: rewrite it in the modern format first, then treat it like a 1.14 log
+      const C = typeof LogForge112 !== "undefined" ? LogForge112
+        : (typeof require === "function" ? require("./convert112.js") : null);
+      if (!C) return { client: "1.12", plain: null, enriched: null, notes: ["1.12 converter not loaded."] };
+      const conv = C.convert112(body, { me: opts.me, raidscribe: opts.raidscribe });
+      const st = conv.stats;
+      notes.push(`1.12 log: ${st.written} of ${st.lines} lines converted (${st.ignored} without combat meaning, ${st.unknown} not understood), ${st.players} players. "You" = ${conv.me}.`);
+      for (const [k, n] of st.topUnknown.slice(0, 5)) notes.push(`Not understood (${n}×): ${k}`);
+      body = conv.text;
+      lines = body.split(/\r?\n/);
+      if (lines.length && lines[lines.length - 1] === "") lines.pop();
+      client = "1.12";
     }
     const year = opts.year || new Date().getFullYear();
     const realm = (opts.realm || "").trim();
@@ -281,20 +307,31 @@
     const fixName = l => realm ? l.replace(/,"([^",]+)-"(?=,)/g, `,"$1-${realm}"`) : l;
     if (!realm) notes.push("No realm given: names stay \"Name-\" (Warcraft Logs needs a realm).");
 
-    // 3) encounters
+    // 3) encounters: the log's own (first hit to boss death) are the most exact; RaidScribe confirms them and adds
+    // wipes the log alone cannot tell apart, but never a pull after that boss already died (a clicked corpse)
     let encs = [];
     const rs = opts.raidscribe ? readRaidScribe(opts.raidscribe) : null;
     if (hasEncounters) notes.push("The log already has ENCOUNTER_START lines: kept as they are, none added.");
-    else if (rs && rs.pulls.length) {
-      const t0 = recs.find(r => r) ? recs.find(r => r).t : 0;
-      const t1 = [...recs].reverse().find(r => r).t;
-      encs = rs.pulls.filter(p => p.t >= t0 - 60 && p.t <= t1 + 60)
-        .map(p => ({ enc: p.enc, t: p.t, end: p.end, kill: p.kill, from: "RaidScribe" }));
-      notes.push(`${encs.length} boss fights from RaidScribe.`);
-    }
-    if (!hasEncounters && !encs.length) {
+    else {
       encs = detectEncounters(recs).map(e => Object.assign(e, { from: "log" }));
-      notes.push(`${encs.length} boss fights detected from the log (no RaidScribe data for this time).`);
+      if (rs && rs.pulls.length) {
+        const live = recs.filter(r => r);
+        const t0 = live.length ? live[0].t : 0, t1 = live.length ? live[live.length - 1].t : 0;
+        const deaths = live.filter(r => r.ev === "UNIT_DIED").map(r => ({ t: r.t, npc: npcOf(r.f[4]) })).filter(d => d.npc);
+        let added = 0, confirmed = 0;
+        for (const p of rs.pulls) {
+          if (p.t < t0 - 60 || p.t > t1 + 60) continue;
+          const same = encs.find(e => e.enc.id === p.enc.id && p.t <= e.end + 5 && p.end >= e.t - 5);
+          if (same) { if (!same.from.includes("RaidScribe")) { same.from += "+RaidScribe"; confirmed++; } continue; }
+          const npcs = new Set(p.enc.npc);
+          if (deaths.some(d => npcs.has(d.npc) && d.t < p.t)) continue;
+          const d = deaths.find(x => npcs.has(x.npc) && x.t >= p.t && x.t <= p.end + 5);
+          encs.push({ enc: p.enc, t: p.t, end: d ? d.t : p.end, kill: p.kill || !!d, from: "RaidScribe" });
+          added++;
+        }
+        encs.sort((a, b) => a.t - b.t);
+        notes.push(`${encs.length} boss fights: ${encs.length - added} found in the log (${confirmed} confirmed by RaidScribe), ${added} more from RaidScribe.`);
+      } else notes.push(`${encs.length} boss fights detected from the log (no RaidScribe data for this time).`);
     }
     const size = opts.size || 40;
 
@@ -382,7 +419,7 @@
     }
     notes.push(`Enriched: ${reasserted} active buffs written again at the start of ${encs.length} fights.`);
     return {
-      client: "1.14",
+      client,
       encounters: encs.map(e => ({ id: e.enc.id, name: e.enc.name, start: fmtStamp(e.t), end: fmtStamp(e.end), kill: !!e.kill, from: e.from })),
       plain: plain.join(eol) + eol,
       enriched: enriched.join(eol) + eol,
