@@ -296,7 +296,7 @@ IGNORE||Your %s reputation has %*
   // opts: { me: author's name (the "You" of the log), raidscribe: parsed SavedVariables (roster, pets) }
   function convert112(text, opts) {
     opts = opts || {};
-    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const eol = "\r\n";   // what the 1.14 client writes, whatever the 1.12 file had
     const lines = (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).split(/\r?\n/);
     const spells = (TABLES && TABLES.spells) || {}, npcs = (TABLES && TABLES.npcs) || {};
 
@@ -371,7 +371,7 @@ IGNORE||Your %s reputation has %*
         let h = fnv(name);
         while (used.has(h)) h = (h + 1) >>> 0;
         used.add(h);
-        guids.set(name, k === "pet" ? `Pet-0-1-0-0-0-${hex(h, 10)}` : `Player-1-${hex(h, 8)}`);
+        guids.set(name, k === "pet" ? `Pet-0-1-0-0-256-${hex(h, 10)}` : `Player-1-${hex(h, 8)}`);   // 256: as the proxy writes pets
       }
       g = guids.get(name);
       if (k === "pet") return `${g},"${name}",0x1114,0x0`;

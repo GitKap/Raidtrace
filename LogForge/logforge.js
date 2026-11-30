@@ -31,6 +31,9 @@
     { id: 616, name: "Chromaggus", npc: [14020] },
     { id: 617, name: "Nefarian", npc: [11583, 10162], timeout: 60 },
   ];
+  // the instance each encounter is in, for the ZONE_CHANGE line a 1.14 client writes on zoning in
+  const ZONE_OF = id => id === 1084 ? [249, "Onyxia's Lair"] : (id >= 610 && id <= 617) ? [469, "Blackwing Lair"]
+    : (id >= 663 && id <= 672) ? [409, "Molten Core"] : null;
   const BY_NAME = {};
   const BY_NPC = {};       // npc id -> { enc, isBoss }
   for (const e of ENCOUNTERS) {
@@ -271,7 +274,7 @@
   // opts: { realm, year, raidscribe (parsed SavedVariables), size, me (1.12: the log author's name) }
   function forge(text, opts) {
     opts = opts || {};
-    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    let eol = text.includes("\r\n") ? "\r\n" : "\n";
     let body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
     let lines = body.split(/\r?\n/);
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
@@ -288,6 +291,7 @@
       notes.push(`1.12 log: ${st.written} of ${st.lines} lines converted (${st.ignored} without combat meaning, ${st.unknown} not understood), ${st.players} players. "You" = ${conv.me}.`);
       for (const [k, n] of st.topUnknown.slice(0, 5)) notes.push(`Not understood (${n}×): ${k}`);
       body = conv.text;
+      eol = "\r\n";
       lines = body.split(/\r?\n/);
       if (lines.length && lines[lines.length - 1] === "") lines.pop();
       client = "1.12";
@@ -386,12 +390,21 @@
     // 5) write
     const plain = [], enriched = [];
     const encLine = (e, ts, end) => `${ts}  ENCOUNTER_${end ? "END" : "START"},${e.enc.id},"${e.enc.name}",1,${size}` + (end ? `,${e.kill ? 1 : 0}` : "");
+    // a log without zone lines (any 1.12 log) gets one before each fight in a new zone: Warcraft Logs needs the zone
+    const hasZones = recs.some(r => r && r.ev === "ZONE_CHANGE");
+    let zoneNow = null, zonesAdded = 0;
     for (let i = 0; i < lines.length; i++) {
       const r = recs[i];
       const line = fixName(lines[i]);
       if (startAt.has(i)) {
         for (const e of startAt.get(i)) {
           const ts = fmtStamp(r ? r.t : e.t);
+          const z = !hasZones && ZONE_OF(e.enc.id);
+          if (z && z[0] !== zoneNow) {
+            zoneNow = z[0]; zonesAdded++;
+            plain.push(`${ts}  ZONE_CHANGE,${z[0]},"${z[1]}",1`);
+            enriched.push(`${ts}  ZONE_CHANGE,${z[0]},"${z[1]}",1`);
+          }
           plain.push(encLine(e, ts));
           enriched.push(encLine(e, ts));
           for (const l of replay(e, ts)) enriched.push(l);
@@ -399,6 +412,13 @@
       }
       plain.push(line);
       enriched.push(line);
+      // right after the header: the zone of the first fight, so trash before it is in the right place too
+      if (i === 0 && !hasZones && encs.length && ZONE_OF(encs[0].enc.id)) {
+        const z = ZONE_OF(encs[0].enc.id);
+        zoneNow = z[0]; zonesAdded++;
+        plain.push(`${fmtStamp(r ? r.t : encs[0].t)}  ZONE_CHANGE,${z[0]},"${z[1]}",1`);
+        enriched.push(`${fmtStamp(r ? r.t : encs[0].t)}  ZONE_CHANGE,${z[0]},"${z[1]}",1`);
+      }
       if (endAt.has(i)) {
         for (const e of endAt.get(i)) {
           const ts = fmtStamp(r ? r.t : e.end);
@@ -434,6 +454,7 @@
         }
       }
     }
+    if (zonesAdded) notes.push(`${zonesAdded} zone line(s) added (the log had none).`);
     notes.push(`Enriched: ${reasserted} active buffs written again at the start of ${encs.length} fights` +
       (added ? `, ${added} more that only RaidScribe saw.` : "."));
     return {
