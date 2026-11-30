@@ -1,0 +1,6 @@
+## Interface: 11402
+## Version: 4
+## Title: RaidScribe
+## Notes: Records what the combat log misses in dungeons and raids: roster and groups, pet owners, boss health and target, raid health and mana in boss fights, loot, boss yells, raid warnings and system messages. Turns the combat and chat logs on.
+## SavedVariables: RaidScribeDB
+RaidScribe.lua

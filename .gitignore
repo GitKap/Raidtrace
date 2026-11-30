@@ -1,0 +1,13 @@
+# Never commit real game data: logs, SavedVariables, captures, exports.
+WoWCombatLog*.txt
+WoWChatLog*.txt
+*.wsc
+*.zip
+SavedVariables/
+samples/private/
+out/
+
+
+__pycache__/
+.venv/
+node_modules/
