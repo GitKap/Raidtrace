@@ -1,6 +1,6 @@
 ## Interface: 11200
-## Version: 4
+## Version: 5
 ## Title: RaidScribe
-## Notes: Records what the combat log misses in dungeons and raids: roster and groups, pet owners, boss health and target, raid health and mana in boss fights, loot, boss yells, raid warnings and system messages. Turns the combat and chat logs on.
+## Notes: Records what the combat log misses in dungeons and raids: every group member's buffs (at each pull and as they change), roster and groups, pet owners, boss health and target, raid health and mana in boss fights, loot, boss yells. Turns the combat log on. Chat only with /rs chat on.
 ## SavedVariables: RaidScribeDB
 RaidScribe.lua

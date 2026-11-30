@@ -1,21 +1,25 @@
--- RaidScribe: records what the 1.12 combat log can't show, for after-raid reports.
--- In any dungeon or raid (not battlegrounds) it turns the combat and chat logs on and writes a
--- session to RaidScribeDB: raid roster with groups, pet owners, boss health and the boss's
--- target (from the group's targets), raid health and mana every 2 s during boss fights, loot,
--- boss yells and emotes, raid warnings and system messages.
+-- RaidScribe: records what the combat log can't show, for after-raid reports and LogForge.
+-- In any dungeon or raid (not battlegrounds) it turns the combat log on and writes a session to
+-- RaidScribeDB: raid roster with groups, pet owners, every group member's buffs (full list at
+-- first sight and at every boss pull, changes in between, and when someone is out of sight),
+-- boss health and the boss's target (from the group's targets), raid health and mana every 2 s
+-- during boss fights, loot, boss yells and emotes, and system messages. Players' chat (raid
+-- warnings, raid leader) and the chat log only with /rs chat on.
 -- SavedVariables reach disk only on /reload, logout or exit. The chat log is buffered too, so
 -- the optional self-whisper markers (/rs markers on) do not survive a crash either.
 -- One file for two clients. 1.12 runs Lua 5.0 (no # operator, event args in globals); 1.14
--- Classic Era (on vanilla servers through a proxy) runs Lua 5.1 with the newer group API, handler
--- arguments and boolean logging switches. The code sticks to Lua 5.0.
+-- Classic Era (on vanilla servers through a proxy) runs Lua 5.1 with the newer group API,
+-- handler arguments and boolean logging switches. The code sticks to Lua 5.0.
 -- It never changes your target, so target-swap range checks (pfUI) are unaffected.
 
-local VERSION = 4
+local VERSION = 5
 local MAX_SESSIONS = 30
 local TICK = 1.0          -- seconds between health samples while the group fights
 local SNAP_EVERY = 2      -- ticks between raid health/mana snapshots in boss fights
 local IDLE_END = 3        -- seconds with nobody in combat that end a fight
 local MARK = "[RS]"
+local AURA_PASS = 3      -- seconds for one buff scan over the whole group
+local MAX_BUFFS = 32
 
 local _, _, _, TOC = GetBuildInfo()   -- 1.12 returns no interface number
 local MODERN = (TOC or 0) >= 11300
@@ -174,6 +178,109 @@ local function anyInCombat()
   return false
 end
 
+-- ---------- buffs ----------
+-- AURAS|name|list|why  full state ("a;b;c", "?" out of sight); why = first, back, pull, dead
+-- AURA|name|+|aura     gained, AURA|name|-|aura faded (only while the player is in sight)
+-- SEEN|name|0          out of sight: nothing is known until the next AURAS
+-- On 1.14 an aura is "name@spellId". 1.12's UnitBuff gives textures only, so names come from a
+-- hidden tooltip, read again only when that player's textures change.
+local auraState = {}      -- name -> { seen = bool, set = {aura = count}, sig = textures, names = list }
+local auraQueue, auraPos, auraCarry = {}, 1, 0
+local tip
+
+local function tipName(u, i)
+  if not tip then
+    tip = CreateFrame("GameTooltip", "RaidScribeTip", nil, "GameTooltipTemplate")
+  end
+  tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+  tip:ClearLines()
+  tip:SetUnitBuff(u, i)
+  local line = getglobal("RaidScribeTipTextLeft1")
+  return line and line:GetText()
+end
+
+local function readBuffs(u, st)
+  local out = {}
+  if MODERN then
+    for i = 1, MAX_BUFFS do
+      local name, _, _, _, _, _, _, _, _, id = UnitBuff(u, i)
+      if not name then break end
+      table.insert(out, id and (name .. "@" .. id) or name)
+    end
+    return out
+  end
+  local tex = {}
+  for i = 1, MAX_BUFFS do
+    local t = UnitBuff(u, i)
+    if not t then break end
+    table.insert(tex, t)
+  end
+  local sig = table.concat(tex, ";")
+  if st.sig == sig and st.names then return st.names end
+  for i = 1, table.getn(tex) do table.insert(out, tipName(u, i) or tex[i]) end
+  st.sig, st.names = sig, out
+  return out
+end
+
+local function auraList(set)
+  local l = {}
+  for a, n in pairs(set) do for _ = 1, n do table.insert(l, a) end end
+  table.sort(l)
+  return table.concat(l, ";")
+end
+
+local function scanUnit(u, why)
+  local name = UnitName(u)
+  if not name then return end
+  local st = auraState[name]
+  if not st then st = {}; auraState[name] = st end
+  if not UnitIsConnected(u) or not UnitIsVisible(u) then
+    if st.seen then add("SEEN", name, 0) end
+    st.seen, st.set = false, nil
+    if why then add("AURAS", name, "?", why) end
+    return
+  end
+  if UnitIsDeadOrGhost(u) then
+    if st.set and next(st.set) then add("AURAS", name, "", "dead") end
+    st.seen, st.set, st.sig, st.names = true, {}, nil, nil
+    if why then add("AURAS", name, "", why) end
+    return
+  end
+  local set = {}
+  local list = readBuffs(u, st)
+  for i = 1, table.getn(list) do set[list[i]] = (set[list[i]] or 0) + 1 end
+  if not st.set then
+    add("AURAS", name, auraList(set), why or (st.seen == false and "back" or "first"))
+  else
+    for a, n in pairs(set) do
+      for _ = (st.set[a] or 0) + 1, n do add("AURA", name, "+", a) end
+    end
+    for a, n in pairs(st.set) do
+      for _ = (set[a] or 0) + 1, n do add("AURA", name, "-", a) end
+    end
+    if why then add("AURAS", name, auraList(set), why) end
+  end
+  st.seen, st.set = true, set
+end
+
+local function scanAll(why)
+  local units = groupUnits()
+  for i = 1, table.getn(units) do scanUnit(units[i], why) end
+end
+
+-- a few units per frame so a 40-player raid is covered every AURA_PASS seconds without a spike
+local function auraStep(dt)
+  if auraPos > table.getn(auraQueue) then
+    auraQueue, auraPos = groupUnits(), 1
+  end
+  auraCarry = auraCarry + table.getn(auraQueue) * dt / AURA_PASS
+  while auraCarry >= 1 and auraPos <= table.getn(auraQueue) do
+    scanUnit(auraQueue[auraPos])
+    auraPos = auraPos + 1
+    auraCarry = auraCarry - 1
+  end
+end
+
 -- ---------- boss health ----------
 local function isBoss(u)
   if testMode then return true end
@@ -246,6 +353,7 @@ local function sample()
         table.sort(fight.order)
         add("ORDER", table.concat(fight.order, ","))
         add("PULL", name, pct)
+        scanAll("pull")
         mark("PULL " .. name .. " " .. pct .. "%")
       end
     end
@@ -320,10 +428,11 @@ local function startSession()
   table.insert(RaidScribeDB.sessions, session)
   while table.getn(RaidScribeDB.sessions) > MAX_SESSIONS do table.remove(RaidScribeDB.sessions, 1) end
   if not LoggingCombat() then LoggingCombat(ON); loggingSetByUs.combat = true end
-  if not LoggingChat() then LoggingChat(ON); loggingSetByUs.chat = true end
+  if opt().chat and not LoggingChat() then LoggingChat(ON); loggingSetByUs.chat = true end
   snapshot("enter")
   add("ZONE", zone)
-  say("recording " .. zone .. " (combat log and chat log on).")
+  auraState, auraQueue, auraPos, auraCarry = {}, {}, 1, 0
+  say("recording " .. zone .. " (combat log on" .. (opt().chat and ", chat log on" or "") .. ").")
 end
 
 local function stopSession(why)
@@ -340,6 +449,7 @@ local function stopSession(why)
   end
   session = nil
   pets = {}
+  auraState, auraQueue, auraPos = {}, {}, 1
   if loggingSetByUs.combat then LoggingCombat(OFF); loggingSetByUs.combat = false end
   if loggingSetByUs.chat then LoggingChat(OFF); loggingSetByUs.chat = false end
 end
@@ -358,6 +468,7 @@ local CHAT = {
   CHAT_MSG_MONSTER_SAY = "SAY", CHAT_MSG_RAID_WARNING = "WARN", CHAT_MSG_RAID_LEADER = "LEAD",
   CHAT_MSG_SYSTEM = "SYS",
 }
+local PLAYER_CHAT = { WARN = true, LEAD = true }   -- recorded only with /rs chat on
 
 f:RegisterEvent("VARIABLES_LOADED")
 f:RegisterEvent("ADDON_LOADED")
@@ -405,7 +516,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     if session then endFight(); add("LOGOUT") end
   elseif session and event == "CHAT_MSG_MONSTER_EMOTE" and string.find(arg1 or "", "run away in fear") then
     -- fleeing trash, dozens per AoE pull
-  elseif session and CHAT[event] then
+  elseif session and CHAT[event] and (not PLAYER_CHAT[CHAT[event]] or opt().chat) then
     if event == "CHAT_MSG_SYSTEM" or event == "CHAT_MSG_LOOT" then add(CHAT[event], arg1)
     else add(CHAT[event], arg2 or "?", arg1) end
   end
@@ -424,6 +535,7 @@ f:SetScript("OnUpdate", function(_, dt)
     end
   end
   if not session then return end
+  auraStep(dt)
   elapsed = elapsed + dt
   if elapsed < TICK then return end
   elapsed = 0
@@ -447,6 +559,9 @@ SlashCmdList["RAIDSCRIBE"] = function(msg)
   if msg == "markers on" or msg == "markers off" then
     opt().markers = (msg == "markers on")
     say("chat log markers " .. (opt().markers and "on" or "off") .. " (raids only).")
+  elseif msg == "chat on" or msg == "chat off" then
+    opt().chat = (msg == "chat on")
+    say("chat " .. (opt().chat and "on: raid warnings and raid leader chat are recorded and the chat log is switched on in instances (from the next zone-in)" or "off") .. ".")
   elseif msg == "save" then
     ReloadUI()
   elseif msg == "test" then
@@ -471,6 +586,7 @@ SlashCmdList["RAIDSCRIBE"] = function(msg)
     else
       say("not in an instance; " .. n .. " sessions stored.")
     end
+    say("/rs chat on|off - record players' raid warnings and raid leader chat, switch the chat log on (now " .. (opt().chat and "on" or "off") .. ")")
     say("/rs markers on|off - whisper pull/end markers to yourself in raids (now " .. (opt().markers and "on" or "off") .. ")")
     say("/rs save - write the data to disk now (reloads the UI)")
     say("/rs test - record anywhere, every mob counts as a boss (for testing)")

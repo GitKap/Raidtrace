@@ -11,8 +11,8 @@ what you recorded into logs that analysis sites can read.
 |---|---|
 | `RaidScribe/` | The addon. One Lua file for both clients (`RaidScribe.toc` = 1.12, `RaidScribe_Vanilla.toc` = 1.14). |
 | `LogForge/` | Offline converter: a single HTML file that runs in your browser. Reads your combat log and RaidScribe's saved data, writes a plain and an enriched log. Nothing is uploaded anywhere. |
-| `docs/` | Data format, design notes. |
-| `tests/` | Addon tests against a stubbed WoW API, converter tests. |
+| `docs/` | [Data format](docs/FORMAT.md), [notes on Warcraft Logs](docs/WCL-NOTES.md). |
+| `tests/` | `python tests/rs_sim.py` runs the addon on a stubbed WoW API as both clients (needs `pip install lupa`). |
 
 ## What the plain combat log misses (and RaidScribe records)
 
