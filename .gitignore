@@ -6,6 +6,7 @@ WoWChatLog*.txt
 SavedVariables/
 samples/private/
 out/
+dist/
 
 
 __pycache__/

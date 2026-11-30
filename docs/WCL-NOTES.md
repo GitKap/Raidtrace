@@ -68,14 +68,31 @@ LogForge rewrites a 1.12 text log in the 1.14 format (`LogForge/convert112.js`),
   NPC id when the name is in the table (so bosses are recognised), `<n>` changes after each death of that name;
   pets (from RaidScribe's PET events, or names that only use pet spells) get `Pet-…` and a `SPELL_SUMMON` from
   their owner when first seen. Without RaidScribe, an unknown one-word name counts as a player.
-- **Spells**: the id of a spell with the same name (class spells first, highest rank), with its school.
+- **Spells**: the id of a spell with the same name (class spells first, highest rank), with its school. Where a
+  1.14 client on a vanilla server was seen writing a different id for that name, that one wins, separately for
+  players' and creatures' spells and for auras: a buff often has its own id (Bloodthirst's buff is not the
+  Bloodthirst attack), and Warcraft Logs sorts buffs by id.
 - **What 1.12 cannot give**: who cast a buff or debuff (buffs get the target as caster, debuffs none), overheal,
   which of several same-named mobs was hit (they share one GUID per pull), the interrupting spell (taken from the
   source's last Kick/Pummel/… cast), unit health and positions.
 - **Fights**: detected from the log (first blow either way between boss and raid, boss death, timeouts);
-  RaidScribe confirms them and adds wipes the log cannot tell apart. Checked on a real night: all 10 Molten Core
-  kills with the right times; Ragnaros raid DPS within 6 % of a separate report made from the same log (that one counts fewer targets).
-- **Untested**: whether Warcraft Logs accepts a log converted from 1.12.
+  RaidScribe confirms them and adds wipes the log cannot tell apart. A boss keeps one GUID for the whole night
+  (its damage over time ticks on after death); traps, totems and trinket summons are friendly guardians.
+
+**Warcraft Logs accepts it** (November 2026). A converted Molten Core night (165,000 lines) showed all 10 kills with
+the right times, the trash fights, pets under their owners, pre-pull consumables at 100 % uptime, and Ragnaros raid
+DPS within 0.3 % of the guild's own report of that night.
+
+What made the uploader fail before the server could build fights ("Unknown Zone", "no fights"), so a converter must
+avoid it:
+
+- `SPELL_INSTAKILL` with no source: the source must be the victim itself.
+- Missed events without their trailing fields: `ABSORB,nil,<amount>,<critical>`, `RESIST`/`BLOCK` `,nil,<amount>`,
+  the rest `,nil`. Ranged misses are `RANGE_MISSED`.
+- `SPELL_SUMMON` with an empty target or a player as the summoned pet (a pet named like its owner, a mind-controlled
+  mob kept as "pet"): skip those.
+- Also needed: a `ZONE_CHANGE` line before the first fight, CRLF line ends, pet GUIDs `Pet-0-1-0-0-256-…`, and no
+  `SPELL_ENERGIZE` with power type 4 (pet happiness shows as combo points).
 
 The name tables (`LogForge/tables112.js`) are built by `tools/build_tables112.py` from a vanilla (build 5875)
 world database export.
