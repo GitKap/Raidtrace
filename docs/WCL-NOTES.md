@@ -23,18 +23,30 @@ same information. Exact `COMBATANT_INFO` layout: to take from a reference log re
 
 ## Molten Core encounter and NPC IDs
 
+encounterID = DungeonEncounterID from warcraft.wiki.gg/wiki/DungeonEncounterID (Onyxia 1084, BWL 610–617 are in
+`LogForge/logforge.js`). Majordomo's adds' deaths often never reach the log; a later Summon Ragnaros cast (19774)
+by Majordomo means he was beaten.
+
 | Boss | encounterID | NPC ID | Adds (NPC ID) |
 |---|---|---|---|
 | Lucifron | 663 | 12118 | Flamewaker Protector 12119 |
 | Magmadar | 664 | 11982 | |
 | Gehennas | 665 | 12259 | Flamewaker 11661 |
 | Garr | 666 | 12057 | Firesworn 12099 |
-| Baron Geddon | 667 | 12056 | |
-| Shazzrah | 668 | 12264 | |
-| Golemagg the Incinerator | 669 | 11988 | Core Rager 11672 |
-| Sulfuron Harbinger | 670 | 12098 | Flamewaker Priest 11662 |
+| Shazzrah | 667 | 12264 | |
+| Baron Geddon | 668 | 12056 | |
+| Sulfuron Harbinger | 669 | 12098 | Flamewaker Priest 11662 |
+| Golemagg the Incinerator | 670 | 11988 | Core Rager 11672 |
 | Majordomo Executus | 671 | 12018 | Flamewaker Healer 11663, Flamewaker Elite 11664 (he yields, never dies) |
 | Ragnaros | 672 | 11502 | Son of Flame 12143 |
+
+## LogForge's enriched log
+
+At each `ENCOUNTER_START`, every buff a player had (from the log's applied/removed lines, or RaidScribe's pull
+snapshot when given) is written again as `SPELL_AURA_APPLIED` with the pull's timestamp, copied from that buff's last
+real line. Rules: a buff seen again after being out of sight keeps its first applied time; known durations expire
+buffs that faded out of sight (unknown spells: 2 h at most); a death clears buffs except flasks. **Whether WCL accepts
+this is untested.**
 
 ## 1.12 client
 

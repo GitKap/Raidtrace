@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
+<title>LogForge</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f4ef; --card: #fff; --ink: #1d1b16; --ink2: #5b574d; --line: #ddd7ca; --acc: #a8551b; --ok: #2f7d32; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16140f; --card: #211e18; --ink: #eee9dd; --ink2: #aaa391; --line: #3a352b; --acc: #e08a45; --ok: #7cc47f; --bad: #f28b82; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--ink2); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  label { display: block; font-weight: 600; margin: 0 0 4px; }
+  .hint { color: var(--ink2); font-size: 13px; margin: 2px 0 12px; }
+  input[type=text], input[type=number] { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; width: 220px; }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 600; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--acc); background: var(--acc); color: #fff; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--acc); }
+  button:disabled { opacity: .45; cursor: default; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  th { font-size: 13px; color: var(--ink2); font-weight: 600; }
+  .kill { color: var(--ok); font-weight: 600; } .wipe { color: var(--bad); font-weight: 600; }
+  ul.notes { margin: 0; padding-left: 18px; color: var(--ink2); }
+  #status { color: var(--ink2); margin-left: 12px; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LogForge</h1>
+  <p class="lede">Prepares a vanilla-server combat log for Warcraft Logs: realm on names, boss fights marked, and (enriched)
+    every buff that was already up written again at each pull. Runs entirely in this page; nothing is uploaded.</p>
+
+  <section class="card">
+    <label for="log">Combat log</label>
+    <p class="hint">WoWCombatLog.txt from the 1.14 client (Advanced Combat Logging on).</p>
+    <input type="file" id="log" accept=".txt,text/plain">
+  </section>
+
+  <section class="card">
+    <label for="rs">RaidScribe data (optional)</label>
+    <p class="hint">WTF/Account/&lt;ACCOUNT&gt;/SavedVariables/RaidScribe.lua from the same player and night. Gives exact pulls,
+      kills and each player's buffs at the pull.</p>
+    <input type="file" id="rs" accept=".lua">
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <div><label for="realm">Realm</label><input type="text" id="realm" placeholder="e.g. YourRealm"><p class="hint">Added to names that have none.</p></div>
+      <div><label for="year">Year of the log</label><input type="number" id="year"><p class="hint">The log has no year.</p></div>
+    </div>
+    <div class="actions">
+      <button id="go" disabled>Forge</button><span id="status"></span>
+    </div>
+  </section>
+
+  <section class="card" id="result" hidden>
+    <table id="fights"><thead><tr><th>Boss</th><th>Start</th><th>End</th><th>Result</th><th>From</th></tr></thead><tbody></tbody></table>
+    <p></p>
+    <ul class="notes" id="notes"></ul>
+    <p></p>
+    <div class="actions">
+      <button id="dlEnriched">Download enriched log</button>
+      <button id="dlPlain" class="ghost">Download plain log</button>
+    </div>
+    <p class="hint">Upload either file with the Warcraft Logs uploader. If the enriched one is refused or looks wrong, use the plain one.</p>
+  </section>
+</main>
+<script>
+/*__LOGFORGE__*/
+</script>
+<script>
+(function () {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  let out = null, baseName = "WoWCombatLog";
+  $("year").value = new Date().getFullYear();
+  $("log").addEventListener("change", () => {
+    const f = $("log").files[0];
+    $("go").disabled = !f;
+    if (f) { baseName = f.name.replace(/\.txt$/i, ""); $("year").value = new Date(f.lastModified).getFullYear(); }
+  });
+  $("go").addEventListener("click", async () => {
+    $("go").disabled = true;
+    $("status").textContent = "Reading…";
+    try {
+      const text = await $("log").files[0].text();
+      let raidscribe = null;
+      if ($("rs").files[0]) raidscribe = LogForge.parseLuaSaved(await $("rs").files[0].text());
+      $("status").textContent = "Forging…";
+      await new Promise(r => setTimeout(r, 20));
+      out = LogForge.forge(text, { realm: $("realm").value, year: +$("year").value, raidscribe });
+      const tb = $("fights").querySelector("tbody");
+      tb.textContent = "";
+      for (const e of out.encounters || []) {
+        const tr = document.createElement("tr");
+        for (const [v, cls] of [[e.name], [e.start], [e.end], [e.kill ? "kill" : "wipe", e.kill ? "kill" : "wipe"], [e.from]]) {
+          const td = document.createElement("td"); td.textContent = v; if (cls) td.className = cls; tr.appendChild(td);
+        }
+        tb.appendChild(tr);
+      }
+      const ul = $("notes"); ul.textContent = "";
+      for (const n of out.notes) { const li = document.createElement("li"); li.textContent = n; ul.appendChild(li); }
+      $("dlPlain").disabled = !out.plain; $("dlEnriched").disabled = !out.enriched;
+      $("result").hidden = false;
+      $("status").textContent = "Done.";
+    } catch (err) {
+      $("status").textContent = "Error: " + err.message;
+    }
+    $("go").disabled = false;
+  });
+  const save = (text, name) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  $("dlPlain").addEventListener("click", () => save(out.plain, baseName + "_plain.txt"));
+  $("dlEnriched").addEventListener("click", () => save(out.enriched, baseName + "_enriched.txt"));
+})();
+</script>
+</body>
+</html>

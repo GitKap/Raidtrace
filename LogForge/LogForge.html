@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
+<title>LogForge</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f4ef; --card: #fff; --ink: #1d1b16; --ink2: #5b574d; --line: #ddd7ca; --acc: #a8551b; --ok: #2f7d32; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16140f; --card: #211e18; --ink: #eee9dd; --ink2: #aaa391; --line: #3a352b; --acc: #e08a45; --ok: #7cc47f; --bad: #f28b82; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--ink2); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  label { display: block; font-weight: 600; margin: 0 0 4px; }
+  .hint { color: var(--ink2); font-size: 13px; margin: 2px 0 12px; }
+  input[type=text], input[type=number] { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; width: 220px; }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 600; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--acc); background: var(--acc); color: #fff; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--acc); }
+  button:disabled { opacity: .45; cursor: default; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  th { font-size: 13px; color: var(--ink2); font-weight: 600; }
+  .kill { color: var(--ok); font-weight: 600; } .wipe { color: var(--bad); font-weight: 600; }
+  ul.notes { margin: 0; padding-left: 18px; color: var(--ink2); }
+  #status { color: var(--ink2); margin-left: 12px; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LogForge</h1>
+  <p class="lede">Prepares a vanilla-server combat log for Warcraft Logs: realm on names, boss fights marked, and (enriched)
+    every buff that was already up written again at each pull. Runs entirely in this page; nothing is uploaded.</p>
+
+  <section class="card">
+    <label for="log">Combat log</label>
+    <p class="hint">WoWCombatLog.txt from the 1.14 client (Advanced Combat Logging on).</p>
+    <input type="file" id="log" accept=".txt,text/plain">
+  </section>
+
+  <section class="card">
+    <label for="rs">RaidScribe data (optional)</label>
+    <p class="hint">WTF/Account/&lt;ACCOUNT&gt;/SavedVariables/RaidScribe.lua from the same player and night. Gives exact pulls,
+      kills and each player's buffs at the pull.</p>
+    <input type="file" id="rs" accept=".lua">
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <div><label for="realm">Realm</label><input type="text" id="realm" placeholder="e.g. YourRealm"><p class="hint">Added to names that have none.</p></div>
+      <div><label for="year">Year of the log</label><input type="number" id="year"><p class="hint">The log has no year.</p></div>
+    </div>
+    <div class="actions">
+      <button id="go" disabled>Forge</button><span id="status"></span>
+    </div>
+  </section>
+
+  <section class="card" id="result" hidden>
+    <table id="fights"><thead><tr><th>Boss</th><th>Start</th><th>End</th><th>Result</th><th>From</th></tr></thead><tbody></tbody></table>
+    <p></p>
+    <ul class="notes" id="notes"></ul>
+    <p></p>
+    <div class="actions">
+      <button id="dlEnriched">Download enriched log</button>
+      <button id="dlPlain" class="ghost">Download plain log</button>
+    </div>
+    <p class="hint">Upload either file with the Warcraft Logs uploader. If the enriched one is refused or looks wrong, use the plain one.</p>
+  </section>
+</main>
+<script>
+// LogForge core: turns a vanilla-server combat log (+ optional RaidScribe data) into logs that
+// Warcraft Logs reads. Pure functions, no I/O: used by LogForge.html in the browser and by the
+// Node tests. Nothing here talks to the network.
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.LogForge = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  // ---------- encounters ----------
+  // DungeonEncounterID (warcraft.wiki.gg/wiki/DungeonEncounterID), boss NPC ids, adds that keep a fight alive
+  const ENCOUNTERS = [
+    { id: 663, name: "Lucifron", npc: [12118], adds: [12119] },
+    { id: 664, name: "Magmadar", npc: [11982] },
+    { id: 665, name: "Gehennas", npc: [12259], adds: [11661] },
+    { id: 666, name: "Garr", npc: [12057], adds: [12099] },
+    { id: 667, name: "Shazzrah", npc: [12264] },
+    { id: 668, name: "Baron Geddon", npc: [12056] },
+    { id: 669, name: "Sulfuron Harbinger", npc: [12098], adds: [11662] },
+    { id: 670, name: "Golemagg the Incinerator", npc: [11988], adds: [11672] },
+    // Majordomo yields instead of dying: the kill is his 8 Flamewaker Healers and Elites dead
+    { id: 671, name: "Majordomo Executus", npc: [12018], adds: [11663, 11664], startOnAdds: true, killAdds: 8, timeout: 60 },
+    { id: 672, name: "Ragnaros", npc: [11502], adds: [12143], timeout: 45 },
+    { id: 1084, name: "Onyxia", npc: [10184], adds: [11262, 12129], timeout: 45 },
+    { id: 610, name: "Razorgore the Untamed", npc: [12435], timeout: 60 },
+    { id: 611, name: "Vaelastrasz the Corrupt", npc: [13020] },
+    { id: 612, name: "Broodlord Lashlayer", npc: [12017] },
+    { id: 613, name: "Firemaw", npc: [11983] },
+    { id: 614, name: "Ebonroc", npc: [14601] },
+    { id: 615, name: "Flamegor", npc: [11981] },
+    { id: 616, name: "Chromaggus", npc: [14020] },
+    { id: 617, name: "Nefarian", npc: [11583, 10162], timeout: 60 },
+  ];
+  const BY_NAME = {};
+  const BY_NPC = {};       // npc id -> { enc, isBoss }
+  for (const e of ENCOUNTERS) {
+    BY_NAME[e.name] = e;
+    for (const n of e.npc) BY_NPC[n] = { enc: e, isBoss: true };
+    for (const n of e.adds || []) BY_NPC[n] = { enc: e, isBoss: false };
+  }
+  BY_NAME["Lord Victor Nefarius"] = BY_NAME["Nefarian"];
+
+  // ---------- buffs ----------
+  // Known durations (seconds). Anything else is assumed to last at most MAX_AGE after it was applied.
+  const DURATION = {
+    17626: 7200, 17627: 7200, 17628: 7200, 17629: 7200,   // flasks
+    17538: 3600, 11405: 3600, 17539: 3600, 11390: 3600, 11474: 3600, 11406: 3600, 26276: 3600, // elixirs
+    16323: 1800, 16329: 1800, 16321: 1200, 16326: 1200,   // juju might/power, ...
+    10938: 1800, 21564: 3600, 9885: 1800, 21850: 3600, 10157: 1800, 23028: 3600,
+    25898: 900, 25899: 900, 25916: 900, 25918: 900, 25782: 900, 25890: 900, 25895: 900,
+  };
+  const MAX_AGE = 7200;
+  const KEEP_ON_DEATH = { 17626: 1, 17627: 1, 17628: 1, 17629: 1 };   // flasks persist through death
+
+  // ---------- log lines ----------
+  // "11/29 19:11:54.278  SPELL_DAMAGE,..."; times are the client's local clock
+  const LINE = /^(\d{1,2})\/(\d{1,2}) (\d{1,2}):(\d{2}):(\d{2})\.(\d{3})  ([A-Z_]+)(,.*)?$/;
+
+  function splitFields(s) {
+    // comma-separated, double-quoted strings may contain commas
+    const out = [];
+    let cur = "", q = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '"') { q = !q; cur += c; }
+      else if (c === "," && !q) { out.push(cur); cur = ""; }
+      else cur += c;
+    }
+    out.push(cur);
+    return out;
+  }
+
+  function unquote(s) { return s && s[0] === '"' ? s.slice(1, -1) : s; }
+
+  function npcOf(guid) {
+    // Creature-0-1-0-0-11658-000000DD80
+    if (!guid || !(guid.startsWith("Creature-") || guid.startsWith("Vehicle-"))) return null;
+    const p = guid.split("-");
+    return p.length >= 6 ? parseInt(p[5], 10) : null;
+  }
+
+  function stampOf(m, year) {
+    return new Date(year, +m[1] - 1, +m[2], +m[3], +m[4], +m[5], +m[6]).getTime() / 1000;
+  }
+
+  function fmtStamp(t) {
+    const d = new Date(Math.round(t * 1000));
+    const p = (n, w) => String(n).padStart(w || 2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+  }
+
+  // ---------- SavedVariables (Lua table) ----------
+  function parseLuaSaved(text) {
+    let i = 0;
+    const out = {};
+    const ws = () => {
+      for (;;) {
+        while (i < text.length && /\s/.test(text[i])) i++;
+        if (text.startsWith("--", i)) { while (i < text.length && text[i] !== "\n") i++; continue; }
+        break;
+      }
+    };
+    const str = () => {
+      const qch = text[i++];
+      let s = "";
+      while (text[i] !== qch) {
+        if (text[i] === "\\") {
+          const n = text[i + 1];
+          if (n === "n") s += "\n"; else if (n === "t") s += "\t";
+          else if (/\d/.test(n)) { const m = /^\d{1,3}/.exec(text.slice(i + 1)); s += String.fromCharCode(+m[0]); i += m[0].length - 1; }
+          else s += n;
+          i += 2;
+        } else s += text[i++];
+        if (i >= text.length) throw new Error("unterminated string");
+      }
+      i++;
+      return s;
+    };
+    const value = () => {
+      ws();
+      const c = text[i];
+      if (c === '"' || c === "'") return str();
+      if (c === "{") {
+        i++;
+        const arr = [], obj = {};
+        let isArr = true;
+        for (;;) {
+          ws();
+          if (text[i] === "}") { i++; break; }
+          if (text[i] === "[") {
+            i++; const k = value(); ws(); i++; ws(); i++;   // ] =
+            const v = value();
+            if (typeof k === "number" && isArr && k === arr.length + 1) arr.push(v);
+            else { isArr = false; obj[k] = v; }
+          } else {
+            const m = /^[A-Za-z_]\w*\s*=/.exec(text.slice(i, i + 80));
+            if (m) { const k = m[0].replace(/\s*=$/, ""); i += m[0].length; isArr = false; obj[k] = value(); }
+            else arr.push(value());
+          }
+          ws();
+          if (text[i] === "," || text[i] === ";") i++;
+        }
+        if (isArr) return arr;
+        arr.forEach((v, n) => { obj[n + 1] = v; });
+        return obj;
+      }
+      const m = /^(true|false|nil|-?\d+(\.\d+)?(e[+-]?\d+)?)/.exec(text.slice(i, i + 40));
+      if (!m) throw new Error("unexpected '" + text.slice(i, i + 20) + "'");
+      i += m[0].length;
+      if (m[0] === "true") return true;
+      if (m[0] === "false") return false;
+      if (m[0] === "nil") return null;
+      return parseFloat(m[0]);
+    };
+    for (;;) {
+      ws();
+      if (i >= text.length) break;
+      const m = /^[A-Za-z_]\w*/.exec(text.slice(i, i + 80));
+      if (!m) throw new Error("unexpected '" + text.slice(i, i + 20) + "'");
+      i += m[0].length; ws(); i++;   // =
+      out[m[0]] = value();
+    }
+    return out;
+  }
+
+  // RaidScribe events -> { pulls: [{t, end, boss, enc, kill}], auras: [{t, name, list|null}] }
+  function readRaidScribe(db) {
+    const sessions = (db && db.RaidScribeDB && db.RaidScribeDB.sessions) || [];
+    const pulls = [], snaps = [], yells = [];
+    for (const s of Array.isArray(sessions) ? sessions : Object.values(sessions)) {
+      let open = null;
+      for (const raw of s.ev || []) {
+        const p = String(raw).split("|");
+        const t = parseFloat(p[0]), k = p[1];
+        if (k === "PULL") { open = { t, boss: p[2] }; pulls.push(open); }
+        else if (k === "END" && open) { open.end = t; open.endPct = parseFloat(p[3]); open = null; }
+        else if (k === "AURAS" && p[4] === "pull") {
+          snaps.push({ t, name: p[2], list: p[3] === "?" ? null : (p[3] ? p[3].split(";") : []) });
+        } else if (k === "YELL") yells.push({ t, who: p[2], text: p[3] || "" });
+      }
+    }
+    for (const pl of pulls) {
+      pl.enc = BY_NAME[pl.boss] || null;
+      pl.kill = pl.endPct === 0 ||
+        (pl.enc && pl.enc.id === 671 && yells.some(y => y.t >= pl.t && y.t <= (pl.end || pl.t) + 30 && /submit/i.test(y.text)));
+    }
+    return { pulls: pulls.filter(p => p.enc && p.end), snaps };
+  }
+
+  // ---------- encounters from the log alone ----------
+  function detectEncounters(recs) {
+    const HOSTILE = /^(SWING|RANGE|SPELL|SPELL_PERIODIC)_(DAMAGE|MISSED)$/;
+    const found = [], active = new Map(), lockout = new Map();
+    const close = (enc, st, kill) => {
+      found.push({ enc, t: st.start, end: st.last, kill, iStart: st.iStart, iEnd: st.iLast });
+      active.delete(enc.id);
+      if (kill) lockout.set(enc.id, st.last);
+    };
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i];
+      if (!r) continue;
+      for (const [id, st] of active) {
+        if (r.t - st.last > (st.enc.timeout || 30)) close(st.enc, st, false);
+      }
+      const f = r.f;
+      if (!f || f.length < 6) continue;
+      const src = npcOf(f[0]), dst = npcOf(f[4]);
+      if (r.ev === "UNIT_DIED") {
+        const hit = BY_NPC[dst];
+        if (!hit) continue;
+        const st = active.get(hit.enc.id);
+        if (!st) continue;
+        st.last = r.t; st.iLast = i;
+        if (hit.isBoss) close(hit.enc, st, true);
+        else if (hit.enc.killAdds) {
+          st.dead.add(f[4]);
+          if (st.dead.size >= hit.enc.killAdds) close(hit.enc, st, true);
+        }
+        continue;
+      }
+      for (const n of [src, dst]) {
+        const hit = BY_NPC[n];
+        if (hit && active.has(hit.enc.id)) { const st = active.get(hit.enc.id); st.last = r.t; st.iLast = i; }
+      }
+      const hit = BY_NPC[dst];
+      if (hit && HOSTILE.test(r.ev) && (hit.isBoss || hit.enc.startOnAdds) && !active.has(hit.enc.id) &&
+          (f[0].startsWith("Player-") || f[0].startsWith("Pet-"))) {
+        const lk = lockout.get(hit.enc.id);
+        if (lk && r.t - lk < 120) continue;
+        active.set(hit.enc.id, { enc: hit.enc, start: r.t, last: r.t, iStart: i, iLast: i, dead: new Set() });
+      }
+    }
+    for (const st of [...active.values()]) close(st.enc, st, false);
+    // Majordomo yields: his adds' deaths often never reach the log, but only a beaten Majordomo
+    // later casts Summon Ragnaros (19774)
+    for (const e of found) {
+      if (e.enc.id !== 671 || e.kill) continue;
+      for (let i = e.iEnd + 1; i < recs.length; i++) {
+        const r = recs[i];
+        if (r && r.ev === "SPELL_CAST_SUCCESS" && r.f[8] === "19774" && npcOf(r.f[0]) === 12018) { e.kill = true; break; }
+      }
+    }
+    return found.sort((a, b) => a.t - b.t);
+  }
+
+  // ---------- main ----------
+  // opts: { realm, year, raidscribe (parsed SavedVariables), size }
+  function forge(text, opts) {
+    opts = opts || {};
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    let body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+    const lines = body.split(/\r?\n/);
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    const notes = [];
+    const modern = /COMBAT_LOG_VERSION/.test(lines[0] || "");
+    if (!modern) {
+      return { client: "1.12", plain: null, enriched: null, notes: ["1.12 logs are not supported yet."] };
+    }
+    const year = opts.year || new Date().getFullYear();
+    const realm = (opts.realm || "").trim();
+
+    // 1) parse
+    const recs = lines.map(l => {
+      const m = LINE.exec(l);
+      if (!m) return null;
+      return { t: stampOf(m, year), ev: m[7], f: m[8] ? splitFields(m[8].slice(1)) : [] };
+    });
+    const hasEncounters = recs.some(r => r && r.ev === "ENCOUNTER_START");
+
+    // 2) realm on player names: "Name-" -> "Name-Realm"
+    const fixName = l => realm ? l.replace(/,"([^",]+)-"(?=,)/g, `,"$1-${realm}"`) : l;
+    if (!realm) notes.push("No realm given: names stay \"Name-\" (Warcraft Logs needs a realm).");
+
+    // 3) encounters
+    let encs = [];
+    const rs = opts.raidscribe ? readRaidScribe(opts.raidscribe) : null;
+    if (hasEncounters) notes.push("The log already has ENCOUNTER_START lines: kept as they are, none added.");
+    else if (rs && rs.pulls.length) {
+      const t0 = recs.find(r => r) ? recs.find(r => r).t : 0;
+      const t1 = [...recs].reverse().find(r => r).t;
+      encs = rs.pulls.filter(p => p.t >= t0 - 60 && p.t <= t1 + 60)
+        .map(p => ({ enc: p.enc, t: p.t, end: p.end, kill: p.kill, from: "RaidScribe" }));
+      notes.push(`${encs.length} boss fights from RaidScribe.`);
+    }
+    if (!hasEncounters && !encs.length) {
+      encs = detectEncounters(recs).map(e => Object.assign(e, { from: "log" }));
+      notes.push(`${encs.length} boss fights detected from the log (no RaidScribe data for this time).`);
+    }
+    const size = opts.size || 40;
+
+    // where each marker goes: START before the first line at/after the pull, END after the last line at/before the end
+    const startAt = new Map(), endAt = new Map();
+    const firstAtOrAfter = t => { for (let i = 0; i < recs.length; i++) if (recs[i] && recs[i].t >= t) return i; return recs.length - 1; };
+    const lastAtOrBefore = t => { for (let i = recs.length - 1; i >= 0; i--) if (recs[i] && recs[i].t <= t) return i; return 0; };
+    for (const e of encs) {
+      const i0 = e.iStart !== undefined ? e.iStart : firstAtOrAfter(e.t);
+      const i1 = e.iEnd !== undefined ? e.iEnd : lastAtOrBefore(e.end);
+      (startAt.get(i0) || startAt.set(i0, []).get(i0)).push(e);
+      (endAt.get(i1) || endAt.set(i1, []).get(i1)).push(e);
+    }
+
+    // 4) aura state per player, replayed at each encounter start (enriched only)
+    const auras = new Map();   // dstGuid -> Map(spellId -> { line, since })
+    const nameToGuid = new Map();
+    const snapsFor = e => rs ? rs.snaps.filter(s => Math.abs(s.t - e.t) < 2) : [];
+    let reasserted = 0;
+    const replay = (e, ts) => {
+      const out = [];
+      const snap = new Map(snapsFor(e).map(s => [s.name, s.list]));
+      const tStart = e.t;
+      for (const [guid, m] of auras) {
+        if (!guid.startsWith("Player-")) continue;
+        let known = null;
+        for (const [nm, g] of nameToGuid) if (g === guid && snap.has(nm)) known = snap.get(nm);
+        const ids = known ? new Set(known.map(a => parseInt(a.split("@")[1], 10)).filter(Boolean)) : null;
+        for (const [id, a] of m) {
+          if (tStart - a.since > (DURATION[id] || MAX_AGE)) continue;
+          if (ids && !ids.has(id)) continue;
+          out.push(ts + "  " + a.line);
+        }
+      }
+      reasserted += out.length;
+      return out;
+    };
+
+    // 5) write
+    const plain = [], enriched = [];
+    const encLine = (e, ts, end) => `${ts}  ENCOUNTER_${end ? "END" : "START"},${e.enc.id},"${e.enc.name}",1,${size}` + (end ? `,${e.kill ? 1 : 0}` : "");
+    for (let i = 0; i < lines.length; i++) {
+      const r = recs[i];
+      const line = fixName(lines[i]);
+      if (startAt.has(i)) {
+        for (const e of startAt.get(i)) {
+          const ts = fmtStamp(r ? r.t : e.t);
+          plain.push(encLine(e, ts));
+          enriched.push(encLine(e, ts));
+          for (const l of replay(e, ts)) enriched.push(l);
+        }
+      }
+      plain.push(line);
+      enriched.push(line);
+      if (endAt.has(i)) {
+        for (const e of endAt.get(i)) {
+          const ts = fmtStamp(r ? r.t : e.end);
+          plain.push(encLine(e, ts, true));
+          enriched.push(encLine(e, ts, true));
+        }
+      }
+      // track auras after writing the line
+      if (!r || !r.f || r.f.length < 12) {
+        if (r && r.ev === "UNIT_DIED" && r.f[4] && auras.has(r.f[4])) {
+          const m = auras.get(r.f[4]);
+          for (const id of [...m.keys()]) if (!KEEP_ON_DEATH[id]) m.delete(id);
+        }
+        continue;
+      }
+      if (r.ev === "SPELL_AURA_APPLIED" || r.ev === "SPELL_AURA_REMOVED" || r.ev === "SPELL_AURA_REFRESH") {
+        const dst = r.f[4], id = parseInt(r.f[8], 10), kind = r.f[11];
+        if (kind !== "BUFF" || !dst.startsWith("Player-")) continue;
+        nameToGuid.set(unquote(r.f[5]).replace(/-.*$/, ""), dst);
+        if (!auras.has(dst)) auras.set(dst, new Map());
+        const m = auras.get(dst);
+        if (r.ev === "SPELL_AURA_REMOVED") m.delete(id);
+        else {
+          const old = m.get(id);
+          const body = line.slice(line.indexOf("  ") + 2).replace(/^SPELL_AURA_REFRESH/, "SPELL_AURA_APPLIED");
+          // seen again after being out of sight: keep the first time it was applied
+          m.set(id, { line: body, since: old ? old.since : r.t });
+        }
+      }
+    }
+    notes.push(`Enriched: ${reasserted} active buffs written again at the start of ${encs.length} fights.`);
+    return {
+      client: "1.14",
+      encounters: encs.map(e => ({ id: e.enc.id, name: e.enc.name, start: fmtStamp(e.t), end: fmtStamp(e.end), kill: !!e.kill, from: e.from })),
+      plain: plain.join(eol) + eol,
+      enriched: enriched.join(eol) + eol,
+      notes,
+    };
+  }
+
+  return { forge, parseLuaSaved, readRaidScribe, detectEncounters, ENCOUNTERS, _splitFields: splitFields };
+});
+
+</script>
+<script>
+(function () {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  let out = null, baseName = "WoWCombatLog";
+  $("year").value = new Date().getFullYear();
+  $("log").addEventListener("change", () => {
+    const f = $("log").files[0];
+    $("go").disabled = !f;
+    if (f) { baseName = f.name.replace(/\.txt$/i, ""); $("year").value = new Date(f.lastModified).getFullYear(); }
+  });
+  $("go").addEventListener("click", async () => {
+    $("go").disabled = true;
+    $("status").textContent = "Reading…";
+    try {
+      const text = await $("log").files[0].text();
+      let raidscribe = null;
+      if ($("rs").files[0]) raidscribe = LogForge.parseLuaSaved(await $("rs").files[0].text());
+      $("status").textContent = "Forging…";
+      await new Promise(r => setTimeout(r, 20));
+      out = LogForge.forge(text, { realm: $("realm").value, year: +$("year").value, raidscribe });
+      const tb = $("fights").querySelector("tbody");
+      tb.textContent = "";
+      for (const e of out.encounters || []) {
+        const tr = document.createElement("tr");
+        for (const [v, cls] of [[e.name], [e.start], [e.end], [e.kill ? "kill" : "wipe", e.kill ? "kill" : "wipe"], [e.from]]) {
+          const td = document.createElement("td"); td.textContent = v; if (cls) td.className = cls; tr.appendChild(td);
+        }
+        tb.appendChild(tr);
+      }
+      const ul = $("notes"); ul.textContent = "";
+      for (const n of out.notes) { const li = document.createElement("li"); li.textContent = n; ul.appendChild(li); }
+      $("dlPlain").disabled = !out.plain; $("dlEnriched").disabled = !out.enriched;
+      $("result").hidden = false;
+      $("status").textContent = "Done.";
+    } catch (err) {
+      $("status").textContent = "Error: " + err.message;
+    }
+    $("go").disabled = false;
+  });
+  const save = (text, name) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  $("dlPlain").addEventListener("click", () => save(out.plain, baseName + "_plain.txt"));
+  $("dlEnriched").addEventListener("click", () => save(out.enriched, baseName + "_enriched.txt"));
+})();
+</script>
+</body>
+</html>
