@@ -319,6 +319,7 @@ IGNORE||Your %s reputation has %*
     "Suffering", "Consume Shadows", "Fire Shield", "Phase Shift", "Soothing Kiss", "Seduction", "Intercept", "Dash",
     "Prowl", "Cower", "Charge", "Dive", "Spell Lock", "Devour Magic", "Tainted Blood", "Sacrifice", "Scorpid Poison"]);
   const NIL = "0000000000000000,nil,0x80000000,0x80000000";
+  const GUARDIAN = / (Trap|Totem)( [IVX]+)?$|^Servant of (Weldon|Alexi) Barov$/;
   const ADV = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,0,0.0000,0";
   const TRAILER = /(?: \((\d+) (resisted|absorbed|blocked)\)| \((glancing|crushing)\))+$/;
   const LINE112 = /^(\d{1,2}\/\d{1,2} \d{1,2}:\d{2}:\d{2}\.\d{3})  (.*)$/;
@@ -398,6 +399,11 @@ IGNORE||Your %s reputation has %*
     }
     me = me || "Me";
     players.add(me);
+    // not real pets: an unnamed one, a player's own name, a mind-controlled creature (it would turn every
+    // mob of that name into a pet for the whole night)
+    for (const [pet, owner] of [...petOwner]) {
+      if (pet === "Unknown" || pet === owner || players.has(pet) || (npcs[pet] !== undefined && /\s/.test(pet))) petOwner.delete(pet);
+    }
 
     // first pass: match every line, learn names
     const parsed = [];
@@ -448,7 +454,8 @@ IGNORE||Your %s reputation has %*
         if (!spawn.has(name)) spawn.set(name, ++spawnSeq);
         const id = npcs[name] !== undefined ? npcs[name] : 900000 + (fnv(name) % 90000);
         g = `Creature-0-1-0-0-${id}-${hex(spawn.get(name), 10)}`;
-        return `${g},"${name}",0x10a48,0x0`;
+        // traps, totems and trinket summons fight for the raid: friendly guardians, not enemies to make fights of
+        return `${g},"${name}",${GUARDIAN.test(name) ? "0x2114" : "0x10a48"},0x0`;
       }
       if (!guids.has(name)) {
         let h = fnv(name);
@@ -460,7 +467,9 @@ IGNORE||Your %s reputation has %*
       if (k === "pet") return `${g},"${name}",0x1114,0x0`;
       return `${g},"${name}-",${name === me ? "0x511" : "0x514"},0x0`;
     }
-    const died = name => { if (kindOf(name) === "npc" && spawn.has(name)) spawn.set(name, ++spawnSeq); };
+    // a dead mob's name belongs to the next one of that name; a boss keeps its guid (its dots tick on after death)
+    const bossNpcs = new Set(opts.bossNpcs || []);
+    const died = name => { if (kindOf(name) === "npc" && spawn.has(name) && !bossNpcs.has(npcs[name])) spawn.set(name, ++spawnSeq); };
     function spell(name) {
       const s = spells[name];
       if (s) return `${s[0]},"${name}",0x${s[1].toString(16)}`;
@@ -856,7 +865,7 @@ IGNORE||Your %s reputation has %*
       const C = typeof LogForge112 !== "undefined" ? LogForge112
         : (typeof require === "function" ? require("./convert112.js") : null);
       if (!C) return { client: "1.12", plain: null, enriched: null, notes: ["1.12 converter not loaded."] };
-      const conv = C.convert112(body, { me: opts.me, raidscribe: opts.raidscribe });
+      const conv = C.convert112(body, { me: opts.me, raidscribe: opts.raidscribe, bossNpcs: [].concat(...ENCOUNTERS.map(e => e.npc)) });
       const st = conv.stats;
       notes.push(`1.12 log: ${st.written} of ${st.lines} lines converted (${st.ignored} without combat meaning, ${st.unknown} not understood), ${st.players} players. "You" = ${conv.me}.`);
       for (const [k, n] of st.topUnknown.slice(0, 5)) notes.push(`Not understood (${n}×): ${k}`);

@@ -236,6 +236,7 @@ IGNORE||Your %s reputation has %*
     "Suffering", "Consume Shadows", "Fire Shield", "Phase Shift", "Soothing Kiss", "Seduction", "Intercept", "Dash",
     "Prowl", "Cower", "Charge", "Dive", "Spell Lock", "Devour Magic", "Tainted Blood", "Sacrifice", "Scorpid Poison"]);
   const NIL = "0000000000000000,nil,0x80000000,0x80000000";
+  const GUARDIAN = / (Trap|Totem)( [IVX]+)?$|^Servant of (Weldon|Alexi) Barov$/;
   const ADV = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,0,0.0000,0";
   const TRAILER = /(?: \((\d+) (resisted|absorbed|blocked)\)| \((glancing|crushing)\))+$/;
   const LINE112 = /^(\d{1,2}\/\d{1,2} \d{1,2}:\d{2}:\d{2}\.\d{3})  (.*)$/;
@@ -370,7 +371,8 @@ IGNORE||Your %s reputation has %*
         if (!spawn.has(name)) spawn.set(name, ++spawnSeq);
         const id = npcs[name] !== undefined ? npcs[name] : 900000 + (fnv(name) % 90000);
         g = `Creature-0-1-0-0-${id}-${hex(spawn.get(name), 10)}`;
-        return `${g},"${name}",0x10a48,0x0`;
+        // traps, totems and trinket summons fight for the raid: friendly guardians, not enemies to make fights of
+        return `${g},"${name}",${GUARDIAN.test(name) ? "0x2114" : "0x10a48"},0x0`;
       }
       if (!guids.has(name)) {
         let h = fnv(name);
@@ -382,7 +384,9 @@ IGNORE||Your %s reputation has %*
       if (k === "pet") return `${g},"${name}",0x1114,0x0`;
       return `${g},"${name}-",${name === me ? "0x511" : "0x514"},0x0`;
     }
-    const died = name => { if (kindOf(name) === "npc" && spawn.has(name)) spawn.set(name, ++spawnSeq); };
+    // a dead mob's name belongs to the next one of that name; a boss keeps its guid (its dots tick on after death)
+    const bossNpcs = new Set(opts.bossNpcs || []);
+    const died = name => { if (kindOf(name) === "npc" && spawn.has(name) && !bossNpcs.has(npcs[name])) spawn.set(name, ++spawnSeq); };
     function spell(name) {
       const s = spells[name];
       if (s) return `${s[0]},"${name}",0x${s[1].toString(16)}`;

@@ -286,7 +286,7 @@
       const C = typeof LogForge112 !== "undefined" ? LogForge112
         : (typeof require === "function" ? require("./convert112.js") : null);
       if (!C) return { client: "1.12", plain: null, enriched: null, notes: ["1.12 converter not loaded."] };
-      const conv = C.convert112(body, { me: opts.me, raidscribe: opts.raidscribe });
+      const conv = C.convert112(body, { me: opts.me, raidscribe: opts.raidscribe, bossNpcs: [].concat(...ENCOUNTERS.map(e => e.npc)) });
       const st = conv.stats;
       notes.push(`1.12 log: ${st.written} of ${st.lines} lines converted (${st.ignored} without combat meaning, ${st.unknown} not understood), ${st.players} players. "You" = ${conv.me}.`);
       for (const [k, n] of st.topUnknown.slice(0, 5)) notes.push(`Not understood (${n}×): ${k}`);

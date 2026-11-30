@@ -27,6 +27,8 @@ const log = [
   L("10:05.900", "Corvin is killed by Demonic Sacrifice."),
   L("10:05.950", "Fang gains 35 Happiness from Corvin's Feed Pet Effect."),
   L("10:06.000", "Lucifron dies."),
+  L("10:06.500", "Lucifron's Shadow Shock hits you for 700 Shadow damage."),
+  L("10:07.000", "Explosive Trap III's Explosive Trap Effect hits Flamewaker Protector for 200 Fire damage."),
 ].join("\r\n") + "\r\n";
 
 const rs = LF.parseLuaSaved(`RaidScribeDB = { ["sessions"] = { { ["char"] = "Ayla", ["client"] = "1.12", ["ev"] = {
@@ -61,6 +63,11 @@ check(/SPELL_MISSED,.*"Shadow Shock",0x20,RESIST,nil,0$/.test(line(/21:10:05\.80
 check(/SPELL_INSTAKILL,Player-.*"Corvin-".*,Player-.*"Corvin-".*"Demonic Sacrifice"/.test(line(/21:10:05\.900/)), "instakill names the victim as source too");
 check(!line(/21:10:05\.950/), "pet happiness not written");
 check(/UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Creature-.*"Lucifron"/.test(line(/21:10:06\.000/)), "death");
+
+const lucGuid = l => (/Creature-0-1-0-0-12118-\w{10}/.exec(l) || [""])[0];
+const r2 = C.convert112(log, { raidscribe: rs, bossNpcs: [12118] }).text.split("\r\n");
+check(lucGuid(r2.find(l => l.includes("21:10:06.500"))) === lucGuid(r2.find(l => l.includes("21:10:01.000"))), "a boss keeps its guid after death");
+check(/"Explosive Trap III",0x2114,/.test(line(/21:10:07\.000/)), "a hunter's trap is a friendly guardian");
 
 // the whole pipeline: 1.12 in, fight found, pre-pull buffs written again at the pull
 const f = LF.forge(log, { realm: "Testrealm", year: 2026, raidscribe: rs });
