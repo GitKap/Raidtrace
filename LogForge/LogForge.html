@@ -913,27 +913,39 @@ IGNORE||Your %s reputation has %*
     }
 
     // 4) aura state per player, replayed at each encounter start (enriched only)
-    const auras = new Map();   // dstGuid -> Map(spellId -> { line, since })
-    const nameToGuid = new Map();
+    const auras = new Map();   // dstGuid -> Map(spellId -> { line, since, name })
+    const unitOf = new Map();  // player name -> 'guid,"Name-",flags,raidFlags' as the log writes it
     const snapsFor = e => rs ? rs.snaps.filter(s => Math.abs(s.t - e.t) < 2) : [];
-    let reasserted = 0;
+    const T112 = typeof LogForgeTables112 !== "undefined" ? LogForgeTables112
+      : (typeof require === "function" ? (() => { try { return require("./tables112.js"); } catch (err) { return null; } })() : null);
+    let reasserted = 0, added = 0;
     const replay = (e, ts) => {
       const out = [];
-      const snap = new Map(snapsFor(e).map(s => [s.name, s.list]));
+      const snap = new Map(snapsFor(e).filter(s => s.list).map(s => [s.name, s.list]));
       const tStart = e.t;
-      for (const [guid, m] of auras) {
-        if (!guid.startsWith("Player-")) continue;
-        let known = null;
-        for (const [nm, g] of nameToGuid) if (g === guid && snap.has(nm)) known = snap.get(nm);
-        let ids = known ? new Set(known.map(a => parseInt(a.split("@")[1], 10)).filter(Boolean)) : null;
-        if (ids && known.length && !ids.size) ids = null;   // 1.12 data: names only, nothing to filter by
-        for (const [id, a] of m) {
-          if (tStart - a.since > (DURATION[id] || MAX_AGE)) continue;
-          if (ids && !ids.has(id)) continue;
+      for (const [name, unit] of unitOf) {
+        const guid = unit.split(",")[0];
+        const known = snap.get(name) || null;   // RaidScribe saw this player at the pull: its list is the truth
+        const knownNames = known ? new Map(known.map(a => [a.split("@")[0].trim(), a])) : null;
+        const done = new Set();
+        for (const [, a] of auras.get(guid) || []) {
+          if (tStart - a.since > (DURATION[a.id] || MAX_AGE)) continue;
+          if (knownNames && !knownNames.has(a.name)) continue;
           out.push(ts + "  " + a.line);
+          done.add(a.name);
+          reasserted++;
+        }
+        // worn at the pull but never seen in the log (drunk before logging or out of range): write it from scratch
+        if (!knownNames) continue;
+        for (const [an, raw] of knownNames) {
+          if (done.has(an) || !an) continue;
+          const tbl = T112 && T112.spells[an];
+          const id = parseInt(raw.split("@")[1], 10) || (tbl ? tbl[0] : 0);
+          if (!id) continue;
+          out.push(`${ts}  ${fixName(`SPELL_AURA_APPLIED,${unit},${unit},${id},"${an}",0x${(tbl ? tbl[1] : 1).toString(16)},BUFF`)}`);
+          added++;
         }
       }
-      reasserted += out.length;
       return out;
     };
 
@@ -968,10 +980,15 @@ IGNORE||Your %s reputation has %*
         }
         continue;
       }
+      for (const k of [0, 4]) {
+        if (r.f[k] && r.f[k].startsWith("Player-")) {
+          const nm = unquote(r.f[k + 1]).replace(/-.*$/, "");
+          if (!unitOf.has(nm)) unitOf.set(nm, r.f.slice(k, k + 4).join(","));
+        }
+      }
       if (r.ev === "SPELL_AURA_APPLIED" || r.ev === "SPELL_AURA_REMOVED" || r.ev === "SPELL_AURA_REFRESH") {
         const dst = r.f[4], id = parseInt(r.f[8], 10), kind = r.f[11];
         if (kind !== "BUFF" || !dst.startsWith("Player-")) continue;
-        nameToGuid.set(unquote(r.f[5]).replace(/-.*$/, ""), dst);
         if (!auras.has(dst)) auras.set(dst, new Map());
         const m = auras.get(dst);
         if (r.ev === "SPELL_AURA_REMOVED") m.delete(id);
@@ -979,11 +996,12 @@ IGNORE||Your %s reputation has %*
           const old = m.get(id);
           const body = line.slice(line.indexOf("  ") + 2).replace(/^SPELL_AURA_REFRESH/, "SPELL_AURA_APPLIED");
           // seen again after being out of sight: keep the first time it was applied
-          m.set(id, { line: body, since: old ? old.since : r.t });
+          m.set(id, { line: body, since: old ? old.since : r.t, id, name: unquote(r.f[9]).trim() });
         }
       }
     }
-    notes.push(`Enriched: ${reasserted} active buffs written again at the start of ${encs.length} fights.`);
+    notes.push(`Enriched: ${reasserted} active buffs written again at the start of ${encs.length} fights` +
+      (added ? `, ${added} more that only RaidScribe saw.` : "."));
     return {
       client,
       encounters: encs.map(e => ({ id: e.enc.id, name: e.enc.name, start: fmtStamp(e.t), end: fmtStamp(e.end), kill: !!e.kill, from: e.from })),

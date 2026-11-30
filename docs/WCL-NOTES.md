@@ -48,6 +48,11 @@ buffs that faded out of sight (unknown spells: 2 h at most); a death clears buff
 Flask of the Titans survives a death, Elixir of the Mongoose and world buffs do not). A player out of sight at the
 pull (`?`) who is seen again within 15 s counts as wearing at the pull what they wear then.
 
+With RaidScribe data, a buff in a player's pull snapshot that the log never showed (drunk before logging started,
+or out of the log's range) is written from scratch at the pull, and a buff the log suggests but the snapshot lacks
+is left out. On our own raid nights the log alone recovers roughly half of the consumables active at a Molten Core
+pull and far fewer at Onyxia (drunk before zoning in), almost never a wrong one; the pull snapshot covers the rest.
+
 **Warcraft Logs accepts it** (November 2026): pre-pull consumables then show full uptime in the fight.
 
 ## 1.12 client

@@ -84,6 +84,13 @@ const r4 = LF.forge(log, { realm: "Testrealm", year: 2026, raidscribe: LF.parseL
 const en4 = r4.enriched.split("\r\n").filter(l => l.startsWith("11/29 19:10:00.000  SPELL_AURA_APPLIED")).map(l => l.split(",")[10]).sort();
 check(JSON.stringify(en4) === JSON.stringify(['"Elixir of the Mongoose"', '"Flask of the Titans"']), "late sight fills a '?' pull snapshot " + JSON.stringify(en4));
 
+// worn at the pull per RaidScribe but never in the log (drunk before logging): written from scratch
+const saved5 = saved.replace(`"${t.toFixed(1)}|AURAS|Ayla||pull", -- [2]`, `"${t.toFixed(1)}|AURAS|Ayla|Juju Power@16323;Elixir of the Mongoose@17538|pull", -- [2]`);
+const r5 = LF.forge(log, { realm: "Testrealm", year: 2026, raidscribe: LF.parseLuaSaved(saved5) });
+const ayla5 = r5.enriched.split("\r\n").filter(l => l.startsWith("11/29 19:10:00.000  SPELL_AURA_APPLIED") && l.includes('"Ayla-Testrealm"'));
+check(ayla5.length === 2 && ayla5.some(l => /SPELL_AURA_APPLIED,Player-1-00000001,"Ayla-Testrealm",0x514,0x0,Player-1-00000001,"Ayla-Testrealm",0x514,0x0,16323,"Juju Power",0x8,BUFF$/.test(l)),
+  "aura only RaidScribe saw is written at the pull " + JSON.stringify(ayla5.map(l => l.split(",")[10])));
+
 check(LF.forge("10/24 22:41:19.123  You hit Lucifron for 100.\n").client === "1.12", "1.12 log recognised");
 
 process.exit(ok ? 0 : 1);
