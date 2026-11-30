@@ -323,6 +323,8 @@ IGNORE||Your %s reputation has %*
   const TRAILER = /(?: \((\d+) (resisted|absorbed|blocked)\)| \((glancing|crushing)\))+$/;
   const LINE112 = /^(\d{1,2}\/\d{1,2} \d{1,2}:\d{2}:\d{2}\.\d{3})  (.*)$/;
 
+  // full absorbs carry the amount and a crit flag, resists and blocks the amount: 1.12 gives neither, so 0
+  const missTail = m => m === "ABSORB" ? "ABSORB,nil,0,0" : (m === "RESIST" || m === "BLOCK") ? m + ",nil,0" : m + ",nil";
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const templates = TEMPLATES.trim().split("\n").map(row => {
     const [kind, roles, fmt, ...fill] = row.split("|");
@@ -534,7 +536,7 @@ IGNORE||Your %s reputation has %*
         case "SPELL_CAST_FAILED":
           line = `SPELL_CAST_FAILED,${unit(v.S)},${NIL},${spell(v.P)},"${(v.X || "").replace(/"/g, "")}"`; break;
         case "SPELL_EXTRA_ATTACKS":
-          line = `SPELL_EXTRA_ATTACKS,${unit(v.S)},${unit(v.D)},${spell(v.P)},${v.A}`; break;
+          break;   // not written: proxy-made 1.14 logs never have it, so its Warcraft Logs format is unproven
         case "SPELL_INTERRUPT": {
           // the interrupting spell is not in the 1.12 line; take the source's last interrupt-type spell
           const lc = lastCast.get(v.S);
@@ -542,9 +544,9 @@ IGNORE||Your %s reputation has %*
           line = `SPELL_INTERRUPT,${unit(v.S)},${unit(v.D)},${spell(lc[1])},${spell(v.P)}`; break;
         }
         case "SWING_MISSED":
-          line = `SWING_MISSED,${unit(v.S)},${unit(v.D)},${t.miss},nil`; break;
+          line = `SWING_MISSED,${unit(v.S)},${unit(v.D)},${missTail(t.miss)}`; break;
         case "SPELL_MISSED":
-          line = `SPELL_MISSED,${unit(v.S)},${unit(v.D)},${spell(v.P)},${t.miss},nil`; break;
+          line = `${RANGED.has(v.P) ? "RANGE_MISSED" : "SPELL_MISSED"},${unit(v.S)},${unit(v.D)},${spell(v.P)},${missTail(t.miss)}`; break;
         case "ENVIRONMENTAL_DAMAGE":
           line = `ENVIRONMENTAL_DAMAGE,${NIL},${unit(v.D)},${ADV},${t.miss},${v.A},${v.A},0,${t.miss === "Lava" || t.miss === "Fire" ? 4 : 1},${tr.resisted},${tr.blocked},${tr.absorbed},nil,nil,nil`; break;
       }
