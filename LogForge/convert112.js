@@ -387,8 +387,12 @@ IGNORE||Your %s reputation has %*
     // a dead mob's name belongs to the next one of that name; a boss keeps its guid (its dots tick on after death)
     const bossNpcs = new Set(opts.bossNpcs || []);
     const died = name => { if (kindOf(name) === "npc" && spawn.has(name) && !bossNpcs.has(npcs[name])) spawn.set(name, ++spawnSeq); };
-    function spell(name) {
-      const s = spells[name];
+    // ids a real client used beat the database's guess; auras have their own (Bloodthirst's buff is not the attack)
+    const real = k => (TABLES && TABLES[k]) || {};
+    const REAL = { auras_p: real("auras_p"), auras_n: real("auras_n"), seen_p: real("seen_p"), seen_n: real("seen_n") };
+    function spell(name, aura, caster) {
+      const side = caster && kindOf(caster) !== "npc" ? "p" : "n";
+      const s = (aura && REAL["auras_" + side][name]) || REAL["seen_" + side][name] || spells[name];
       if (s) return `${s[0]},"${name}",0x${s[1].toString(16)}`;
       return `${800000 + (fnv(name) % 100000)},"${name}",0x1`;
     }
@@ -418,36 +422,36 @@ IGNORE||Your %s reputation has %*
           line = `SWING_DAMAGE,${unit(v.S)},${unit(v.D)},${dmgTail(v.A, school(v.K))}`; break;
         case "SPELL_DAMAGE": case "SPELL_PERIODIC_DAMAGE": {
           const ev = t.ev === "SPELL_DAMAGE" && RANGED.has(v.P) ? "RANGE_DAMAGE" : t.ev;
-          line = `${ev},${unit(v.S)},${unit(v.D)},${spell(v.P)},${dmgTail(v.A, school(v.K, v.P))}`; break;
+          line = `${ev},${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${dmgTail(v.A, school(v.K, v.P))}`; break;
         }
         case "DAMAGE_SHIELD": {
           const p = { Nature: "Thorns", Holy: "Retribution Aura", Fire: "Fire Shield", Shadow: "Shadow Shield" }[v.K] || "Damage Shield";
           line = `DAMAGE_SHIELD,${unit(v.S)},${unit(v.D)},${spell(p)},${dmgTail(v.A, school(v.K))}`; break;
         }
         case "SPELL_HEAL": case "SPELL_PERIODIC_HEAL":
-          line = `${t.ev},${unit(v.S)},${unit(v.D)},${spell(v.P)},${ADV},${v.A},${v.A},0,${tr.absorbed},${t.crit ? 1 : "nil"}`; break;
+          line = `${t.ev},${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${ADV},${v.A},${v.A},0,${tr.absorbed},${t.crit ? 1 : "nil"}`; break;
         case "SPELL_ENERGIZE": {
           if (v.W === "Happiness") break;   // pet happiness: no such resource in the newer format (4 = combo points)
           const pt = POWER[v.W] !== undefined ? POWER[v.W] : 0;
-          if (pt === -2) { line = `SPELL_PERIODIC_HEAL,${unit(v.S)},${unit(v.D)},${spell(v.P)},${ADV},${v.A},${v.A},0,0,nil`; break; }
+          if (pt === -2) { line = `SPELL_PERIODIC_HEAL,${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${ADV},${v.A},${v.A},0,0,nil`; break; }
           const ev = auraKind.has(v.D + "|" + v.P) ? "SPELL_PERIODIC_ENERGIZE" : "SPELL_ENERGIZE";
-          line = `${ev},${unit(v.S)},${unit(v.D)},${spell(v.P)},${ADV},${v.A}.0000,0.0000,${pt},0`; break;
+          line = `${ev},${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${ADV},${v.A}.0000,0.0000,${pt},0`; break;
         }
         case "SPELL_DRAIN":
-          line = `SPELL_DRAIN,${unit(v.S)},${unit(v.D)},${spell(v.P)},${ADV},${v.A},${POWER[v.W] || 0},0,0`; break;
+          line = `SPELL_DRAIN,${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${ADV},${v.A},${POWER[v.W] || 0},0,0`; break;
         case "SPELL_AURA_APPLIED": {
           auraKind.set(v.D + "|" + v.P, t.aura);
           // the 1.12 log never names the caster: for buffs the target stands in (right for consumables and
           // self-buffs), debuffs get no source
           const dose = v.X && parseInt(v.X, 10) > 1;
           const src = t.aura === "BUFF" ? unit(v.D) : NIL;
-          line = `${dose ? "SPELL_AURA_APPLIED_DOSE" : "SPELL_AURA_APPLIED"},${src},${unit(v.D)},${spell(v.P)},${t.aura}` + (dose ? `,${v.X}` : "");
+          line = `${dose ? "SPELL_AURA_APPLIED_DOSE" : "SPELL_AURA_APPLIED"},${src},${unit(v.D)},${spell(v.P, true, t.aura === "BUFF" ? v.D : v.S || v.D)},${t.aura}` + (dose ? `,${v.X}` : "");
           break;
         }
         case "SPELL_AURA_REMOVED": {
           const k = auraKind.get(v.D + "|" + v.P) || "BUFF";
           auraKind.delete(v.D + "|" + v.P);
-          line = `SPELL_AURA_REMOVED,${k === "BUFF" ? unit(v.D) : NIL},${unit(v.D)},${spell(v.P)},${k}`; break;
+          line = `SPELL_AURA_REMOVED,${k === "BUFF" ? unit(v.D) : NIL},${unit(v.D)},${spell(v.P, true, k === "BUFF" ? v.D : null)},${k}`; break;
         }
         case "UNIT_DIED":
           line = `UNIT_DIED,${NIL},${unit(v.D)}`; break;
@@ -455,26 +459,26 @@ IGNORE||Your %s reputation has %*
           line = `PARTY_KILL,${unit(v.S)},${unit(v.D)}`; break;
         case "SPELL_INSTAKILL":
           // the 1.14 client names the victim as both source and target (Demonic Sacrifice, Elemental Fire)
-          line = `SPELL_INSTAKILL,${unit(v.D)},${unit(v.D)},${spell(v.P)}`; break;
+          line = `SPELL_INSTAKILL,${unit(v.D)},${unit(v.D)},${spell(v.P, false, v.S)}`; break;
         case "SPELL_CAST_SUCCESS":
           lastCast.set(v.S, [r.ts, v.P]);
-          line = `SPELL_CAST_SUCCESS,${unit(v.S)},${v.D ? unit(v.D) : NIL},${spell(v.P)},${ADV}`; break;
+          line = `SPELL_CAST_SUCCESS,${unit(v.S)},${v.D ? unit(v.D) : NIL},${spell(v.P, false, v.S)},${ADV}`; break;
         case "SPELL_CAST_START":
-          line = `SPELL_CAST_START,${unit(v.S)},${NIL},${spell(v.P)}`; break;
+          line = `SPELL_CAST_START,${unit(v.S)},${NIL},${spell(v.P, false, v.S)}`; break;
         case "SPELL_CAST_FAILED":
-          line = `SPELL_CAST_FAILED,${unit(v.S)},${NIL},${spell(v.P)},"${(v.X || "").replace(/"/g, "")}"`; break;
+          line = `SPELL_CAST_FAILED,${unit(v.S)},${NIL},${spell(v.P, false, v.S)},"${(v.X || "").replace(/"/g, "")}"`; break;
         case "SPELL_EXTRA_ATTACKS":
           break;   // not written: proxy-made 1.14 logs never have it, so its Warcraft Logs format is unproven
         case "SPELL_INTERRUPT": {
           // the interrupting spell is not in the 1.12 line; take the source's last interrupt-type spell
           const lc = lastCast.get(v.S);
           if (!lc || !INTERRUPTS.has(lc[1])) break;
-          line = `SPELL_INTERRUPT,${unit(v.S)},${unit(v.D)},${spell(lc[1])},${spell(v.P)}`; break;
+          line = `SPELL_INTERRUPT,${unit(v.S)},${unit(v.D)},${spell(lc[1])},${spell(v.P, false, v.S)}`; break;
         }
         case "SWING_MISSED":
           line = `SWING_MISSED,${unit(v.S)},${unit(v.D)},${missTail(t.miss)}`; break;
         case "SPELL_MISSED":
-          line = `${RANGED.has(v.P) ? "RANGE_MISSED" : "SPELL_MISSED"},${unit(v.S)},${unit(v.D)},${spell(v.P)},${missTail(t.miss)}`; break;
+          line = `${RANGED.has(v.P) ? "RANGE_MISSED" : "SPELL_MISSED"},${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${missTail(t.miss)}`; break;
         case "ENVIRONMENTAL_DAMAGE":
           line = `ENVIRONMENTAL_DAMAGE,${NIL},${unit(v.D)},${ADV},${t.miss},${v.A},${v.A},0,${t.miss === "Lava" || t.miss === "Fire" ? 4 : 1},${tr.resisted},${tr.blocked},${tr.absorbed},nil,nil,nil`; break;
       }

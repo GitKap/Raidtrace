@@ -377,7 +377,7 @@
         if (!knownNames) continue;
         for (const [an, raw] of knownNames) {
           if (done.has(an) || !an) continue;
-          const tbl = T112 && T112.spells[an];
+          const tbl = T112 && ((T112.auras_p && T112.auras_p[an]) || T112.spells[an]);
           const id = parseInt(raw.split("@")[1], 10) || (tbl ? tbl[0] : 0);
           if (!id) continue;
           out.push(`${ts}  ${fixName(`SPELL_AURA_APPLIED,${unit},${unit},${id},"${an}",0x${(tbl ? tbl[1] : 1).toString(16)},BUFF`)}`);
