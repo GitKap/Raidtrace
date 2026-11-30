@@ -32,6 +32,9 @@ const log = [
 const rs = LF.parseLuaSaved(`RaidScribeDB = { ["sessions"] = { { ["char"] = "Ayla", ["client"] = "1.12", ["ev"] = {
   "1.0|ROSTER|enter|Ayla:Priest,1,1,0;Brannoc:Mage,1,1,0;Corvin:Hunter,1,1,0",
   "1.0|PET|Corvin|Fang",
+  "1.0|PET|Brannoc|Unknown",
+  "1.0|PET|Ayla|Ayla",
+  "1.0|PET|Brannoc|Alzzin's Minion",
 } } } }`);
 const r = C.convert112(log, { raidscribe: rs });
 const out = r.text.split("\r\n").filter(Boolean);
@@ -45,6 +48,7 @@ check(/SPELL_DAMAGE,.*"Brannoc-",.*,25306,"Fireball",0x4,.*,1500,1500,-1,4,300,0
 check(/SPELL_DAMAGE,Creature-.*"Lucifron".*"Ayla-".*,16583,"Shadow Shock",0x20,/.test(line(/21:10:01\.000/)), "\"you\" as target");
 check(/SPELL_AURA_APPLIED_DOSE,0000000000000000,nil,0x80000000,0x80000000,Creature-.*"Lucifron".*"Sunder Armor",0x1,DEBUFF,2$/.test(line(/21:10:01\.500/)), "debuff stack, no source");
 check(/SPELL_SUMMON,Player-.*"Corvin-".*,Pet-0-1-0-0-256-\w{10},"Fang",0x1114,0x0,883,"Call Pet",0x1$/.test(line(/SPELL_SUMMON/)), "pet linked to its owner by a summon line");
+check(out.filter(l => l.includes("SPELL_SUMMON")).length === 1, "no summon for an unnamed pet, a player or a mind-controlled creature");
 check(/SPELL_DAMAGE,Pet-.*"Fang",0x1114,/.test(line(/21:10:02\.000  SPELL_DAMAGE/)), "pet's own attack");
 check(/SWING_DAMAGE,Creature-0-1-0-0-11460-\w{10},"Alzzin's Minion",.*,11,11,-1,1,0,0,0,nil,1,nil$/.test(line(/21:10:02\.500/)), "creature named \"X's Y\" swinging, glancing");
 check(/SPELL_PERIODIC_HEAL,.*"Brannoc-".*"Ayla-".*,25315,"Renew",0x2,.*,300,300,0,0,nil$/.test(line(/21:10:03\.000/)), "periodic heal on you");

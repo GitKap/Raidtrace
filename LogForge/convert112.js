@@ -315,6 +315,11 @@ IGNORE||Your %s reputation has %*
     }
     me = me || "Me";
     players.add(me);
+    // not real pets: an unnamed one, a player's own name, a mind-controlled creature (it would turn every
+    // mob of that name into a pet for the whole night)
+    for (const [pet, owner] of [...petOwner]) {
+      if (pet === "Unknown" || pet === owner || players.has(pet) || (npcs[pet] !== undefined && /\s/.test(pet))) petOwner.delete(pet);
+    }
 
     // first pass: match every line, learn names
     const parsed = [];
