@@ -23,8 +23,15 @@ what you recorded into logs that analysis sites can read.
 
 Chat recording is an option in game and off by default.
 
+## In game
+
+- `/rs cons`: consumables window. Everyone in the group with their flask, elixirs (juju, Zanza, Blasted Lands,
+  alcohol included), food, protection potions, scrolls and world buffs, either now (live, also outside instances) or
+  at the last recorded pull. **Export** gives a short text block to paste into Discord, ending with who has no flask.
+  On 1.12 the game names buffs only, so a few look alike (Mageblood and Nightfin Soup both give "Mana Regeneration").
+- `/rs`: recording status and the other commands.
+
 ## Planned
 
 - Consumables/buff snapshot at every pull and buff changes during fights, both clients.
-- In-game consumables window and text export.
 - LogForge: confirm that Warcraft Logs accepts logs converted from 1.12.

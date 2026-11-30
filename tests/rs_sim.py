@@ -11,6 +11,7 @@ import sys
 from lupa import lua51, lua55
 
 ADDON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "RaidScribe", "RaidScribe.lua")
+CONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "RaidScribe", "Consumables.lua")
 
 STUB = r'''
 local _G = _G
@@ -108,7 +109,7 @@ function GetRaidRosterInfo(i)
 end
 function UnitName(u) local d = U(u); return d and d.name end
 function UnitExists(u) return U(u) ~= nil end
-function UnitClass(u) local d = U(u); return d and d.class end
+function UnitClass(u) local d = U(u); if d and d.class then return d.class, string.upper(d.class) end end
 function UnitIsConnected(u) return U(u) ~= nil end
 function UnitIsDeadOrGhost(u) local d = U(u); return d and d.hp == 0 end
 function UnitIsDead(u) local d = U(u); return d and d.hp == 0 end
@@ -255,6 +256,7 @@ def run(flavour):
     rt.globals().MODERN_SIM = modern
     rt.execute(STUB)
     rt.execute(open(ADDON).read())
+    rt.execute(open(CONS).read())
     rt.execute(SCENARIO)
     g = rt.globals()
     sessions = g.RaidScribeDB.sessions
@@ -268,6 +270,8 @@ def run(flavour):
     if not modern:
         bad = lua50_lint(open(ADDON).read())
         check(not bad, "addon source stays Lua 5.0, no _G %s" % bad[:5])
+        bad = [b for b in lua50_lint(open(CONS).read()) if not b.endswith("gmatch")]
+        check(not bad, "Consumables.lua stays Lua 5.0 %s" % bad[:5])
     check(len(sessions) == 1, "one session recorded")
     s = sessions[1]
     ev = [s.ev[i] for i in range(1, len(s.ev) + 1)]
@@ -315,6 +319,20 @@ def run(flavour):
     calls = [g.LOGCALLS[i] for i in range(1, len(g.LOGCALLS) + 1)]
     want = ["combat=true", "combat=false"] if modern else ["combat=1", "combat=0"]
     check(calls == want and not g.LOG.combat and not g.LOG.chat, "combat log on and back off, chat log untouched %s" % calls)
+    # consumables window: catalog, last pull, now, export (the UI itself is checked in game)
+    C = g.RaidScribeCons
+    l1, l2, l3 = C.lookup("Flask of the Titans"), C.lookup("Mana Regeneration@18194"), C.lookup("Health II")
+    check(l1[3] == "Flask" and l2[4] == "Nightfin" and l3[4] == "Fortitude", "catalog: by name, by id, aura name differs from item")
+    lp = C.rowsLastPull()
+    rows = {lp.rows[i].name: lp.rows[i] for i in range(1, len(lp.rows) + 1)}
+    check(lp.boss == "Lucifron" and rows["Corvin"].has.Flask[1] == "Titans" and rows["Aldren"].has.Elixir[1] == "Mongoose"
+          and rows["Corvin"]["class"] == "DRUID", "last pull: flask, elixir, class from the roster")
+    now = C.rowsNow()
+    nrows = {now[i].name: now[i] for i in range(1, len(now) + 1)}
+    check(nrows["Corvin"].state == "dead" and nrows["Aldren"].has.Elixir[1] == "Mongoose" and nrows["Bexley"].has.Flask is None,
+          "now: dead, elixir, no flask")
+    text = C.exportText("now", now, "now")
+    check("No flask: Aldren, Bexley" in text and "Titans | " not in text and "- | Mongoose | " in text and text.startswith("```"), "export text " + repr(text[-160:]))
     return ok
 
 

@@ -551,6 +551,13 @@ f:SetScript("OnUpdate", function(_, dt)
   end
 end)
 
+-- for the consumables window (Consumables.lua)
+RaidScribeAPI = {
+  units = function() return groupUnits() end,
+  buffs = function(u, st) return readBuffs(u, st) end,
+  db = function() return RaidScribeDB end,
+}
+
 -- ---------- slash ----------
 SLASH_RAIDSCRIBE1 = "/rs"
 SLASH_RAIDSCRIBE2 = "/raidscribe"
@@ -573,6 +580,8 @@ SlashCmdList["RAIDSCRIBE"] = function(msg)
       checkZone()
       say("test mode off.")
     end
+  elseif msg == "cons" or msg == "c" or msg == "cons pull" then
+    RaidScribeCons_Toggle(msg == "cons pull" and "pull" or nil)
   elseif msg == "autosave on" or msg == "autosave off" then
     opt().autosave = (msg == "autosave on")
     if not opt().autosave then saveAt = nil end
@@ -586,6 +595,7 @@ SlashCmdList["RAIDSCRIBE"] = function(msg)
     else
       say("not in an instance; " .. n .. " sessions stored.")
     end
+    say("/rs cons - consumables window: flask, elixirs, food, protection, scrolls, world buffs (now or at the last pull), with a text export")
     say("/rs chat on|off - record players' raid warnings and raid leader chat, switch the chat log on (now " .. (opt().chat and "on" or "off") .. ")")
     say("/rs markers on|off - whisper pull/end markers to yourself in raids (now " .. (opt().markers and "on" or "off") .. ")")
     say("/rs save - write the data to disk now (reloads the UI)")
