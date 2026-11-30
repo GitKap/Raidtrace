@@ -74,6 +74,16 @@ check(r3.encounters.length === 1 && r3.encounters[0].from === "RaidScribe" && r3
 const en3 = r3.enriched.split("\r\n").filter(l => l.startsWith("11/29 19:10:00.000  SPELL_AURA_APPLIED")).map(l => l.split(",")[10]);
 check(en3.length === 1 && en3[0] === '"Flask of the Titans"', "pull snapshot overrides the log's guess " + JSON.stringify(en3));
 
+// out of sight at the pull: "?" then seen again 5 s later -> that list counts as the pull state;
+// "?" and never seen again -> the log's own guess stays
+const saved4 = saved
+  .replace(`"${t.toFixed(1)}|AURAS|Ayla||pull", -- [2]`, `"${t.toFixed(1)}|AURAS|Ayla|?|pull", -- [2]`)
+  .replace(`"${t.toFixed(1)}|AURAS|Brannoc|Flask of the Titans@17626|pull", -- [3]`,
+    `"${t.toFixed(1)}|AURAS|Brannoc|?|pull", -- [3]\n        "${(t + 5).toFixed(1)}|AURAS|Brannoc|Flask of the Titans@17626 |back", -- [3b]`);
+const r4 = LF.forge(log, { realm: "Testrealm", year: 2026, raidscribe: LF.parseLuaSaved(saved4) });
+const en4 = r4.enriched.split("\r\n").filter(l => l.startsWith("11/29 19:10:00.000  SPELL_AURA_APPLIED")).map(l => l.split(",")[10]).sort();
+check(JSON.stringify(en4) === JSON.stringify(['"Elixir of the Mongoose"', '"Flask of the Titans"']), "late sight fills a '?' pull snapshot " + JSON.stringify(en4));
+
 check(LF.forge("10/24 22:41:19.123  You hit Lucifron for 100.\n").client === "1.12", "1.12 log recognised");
 
 process.exit(ok ? 0 : 1);

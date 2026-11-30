@@ -49,6 +49,7 @@
     10938: 1800, 21564: 3600, 9885: 1800, 21850: 3600, 10157: 1800, 23028: 3600,
     25898: 900, 25899: 900, 25916: 900, 25918: 900, 25782: 900, 25890: 900, 25895: 900,
   };
+  const PULL_LATE = 15;   // s: a player first seen this long after the pull still counts as seen at it
   const MAX_AGE = 7200;
   const KEEP_ON_DEATH = { 17626: 1, 17627: 1, 17628: 1, 17629: 1 };   // flasks persist through death
 
@@ -168,14 +169,23 @@
     const sessions = (db && db.RaidScribeDB && db.RaidScribeDB.sessions) || [];
     const pulls = [], snaps = [], yells = [];
     for (const s of Array.isArray(sessions) ? sessions : Object.values(sessions)) {
-      let open = null;
+      let open = null, unseen = null;   // unseen: name -> snap of a player out of sight at the pull
       for (const raw of s.ev || []) {
         const p = String(raw).split("|");
         const t = parseFloat(p[0]), k = p[1];
-        if (k === "PULL") { open = { t, boss: p[2] }; pulls.push(open); }
-        else if (k === "END" && open) { open.end = t; open.endPct = parseFloat(p[3]); open = null; }
+        const list = () => (p[3] ? p[3].split(";").map(a => a.trim()).filter(Boolean) : []);
+        if (k === "PULL") { open = { t, boss: p[2] }; pulls.push(open); unseen = new Map(); }
+        else if (k === "END" && open) { open.end = t; open.endPct = parseFloat(p[3]); open = null; unseen = null; }
         else if (k === "AURAS" && p[4] === "pull") {
-          snaps.push({ t, name: p[2], list: p[3] === "?" ? null : (p[3] ? p[3].split(";") : []) });
+          const snap = { t, name: p[2], list: p[3] === "?" ? null : list() };
+          snaps.push(snap);
+          if (!snap.list && unseen) unseen.set(snap.name, snap);
+        } else if (k === "AURAS" && unseen && unseen.has(p[2]) && p[3] !== "?") {
+          // out of sight at the pull (still loading in, behind a wall) and seen again soon after: what they
+          // wear then is what they wore at the pull, except for an aura gained in between, which is rare
+          const snap = unseen.get(p[2]);
+          if (t - snap.t <= PULL_LATE && p[4] !== "dead") snap.list = list();
+          unseen.delete(p[2]);
         } else if (k === "YELL") yells.push({ t, who: p[2], text: p[3] || "" });
       }
     }
@@ -312,7 +322,8 @@
         if (!guid.startsWith("Player-")) continue;
         let known = null;
         for (const [nm, g] of nameToGuid) if (g === guid && snap.has(nm)) known = snap.get(nm);
-        const ids = known ? new Set(known.map(a => parseInt(a.split("@")[1], 10)).filter(Boolean)) : null;
+        let ids = known ? new Set(known.map(a => parseInt(a.split("@")[1], 10)).filter(Boolean)) : null;
+        if (ids && known.length && !ids.size) ids = null;   // 1.12 data: names only, nothing to filter by
         for (const [id, a] of m) {
           if (tStart - a.since > (DURATION[id] || MAX_AGE)) continue;
           if (ids && !ids.has(id)) continue;

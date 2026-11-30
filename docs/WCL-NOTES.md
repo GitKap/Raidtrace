@@ -16,10 +16,9 @@ been uploaded to vanilla.warcraftlogs.com after two fixes:
    for Molten Core. Detecting pulls and kills from the log alone needs heuristics (timeouts, add deaths for
    Majordomo); RaidScribe's PULL/END/HP events give them directly.
 
-Still broken after that: buff uptime. Buffs applied before an encounter are not counted in it. Likely cause
-(unverified): the real client writes `COMBATANT_INFO` (each player's stats and active auras, with Advanced Combat
-Logging) at `ENCOUNTER_START`, and a vanilla server never triggers that. RaidScribe's `AURAS …|pull` lines hold the
-same information. Exact `COMBATANT_INFO` layout: to take from a reference log recorded on an official server.
+Still broken after that: buff uptime. Buffs applied before an encounter are not counted in it. The real client
+writes `COMBATANT_INFO` (each player's stats and active auras, with Advanced Combat Logging) at `ENCOUNTER_START`,
+and a vanilla server never triggers that. LogForge's enriched log works around it (below).
 
 ## Molten Core encounter and NPC IDs
 
@@ -45,8 +44,11 @@ by Majordomo means he was beaten.
 At each `ENCOUNTER_START`, every buff a player had (from the log's applied/removed lines, or RaidScribe's pull
 snapshot when given) is written again as `SPELL_AURA_APPLIED` with the pull's timestamp, copied from that buff's last
 real line. Rules: a buff seen again after being out of sight keeps its first applied time; known durations expire
-buffs that faded out of sight (unknown spells: 2 h at most); a death clears buffs except flasks. **Whether WCL accepts
-this is untested.**
+buffs that faded out of sight (unknown spells: 2 h at most); a death clears buffs except flasks (checked in game:
+Flask of the Titans survives a death, Elixir of the Mongoose and world buffs do not). A player out of sight at the
+pull (`?`) who is seen again within 15 s counts as wearing at the pull what they wear then.
+
+**Warcraft Logs accepts it** (November 2026): pre-pull consumables then show full uptime in the fight.
 
 ## 1.12 client
 
