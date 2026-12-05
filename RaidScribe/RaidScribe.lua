@@ -44,6 +44,22 @@ local function mana(u)
   return UnitMana(u), UnitManaMax(u)
 end
 
+-- a hunter in Feign Death reads as dead; the buff list still carries the Feign Death aura
+-- (1.12 UnitBuff gives the icon path, 1.14 the name)
+local function feigning(u)
+  if UnitIsFeignDeath then return UnitIsFeignDeath(u) end
+  for i = 1, MAX_BUFFS do
+    local b = UnitBuff(u, i)
+    if not b then return false end
+    if string.find(b, "Feign ?Death") then return true end
+  end
+  return false
+end
+
+local function isDead(u)
+  return UnitIsDeadOrGhost(u) and not feigning(u)
+end
+
 local f = CreateFrame("Frame", "RaidScribeFrame")
 local session, fight
 local loggingSetByUs = { combat = false, chat = false }
@@ -108,7 +124,7 @@ local function readRoster()
     for i = 1, n do
       local name, _, subgroup, _, class, _, _, online, isDead = GetRaidRosterInfo(i)
       if name then
-        r[name] = string.format("%s,%d,%d,%d", class or "?", subgroup or 0, online and 1 or 0, isDead and 1 or 0)
+        r[name] = string.format("%s,%d,%d,%d", class or "?", subgroup or 0, online and 1 or 0, (isDead and not feigning("raid" .. i)) and 1 or 0)
       end
     end
   else
@@ -117,7 +133,7 @@ local function readRoster()
       local u = units[i]
       local name = UnitName(u)
       if name then
-        r[name] = string.format("%s,1,%d,%d", UnitClass(u) or "?", UnitIsConnected(u) and 1 or 0, UnitIsDeadOrGhost(u) and 1 or 0)
+        r[name] = string.format("%s,1,%d,%d", UnitClass(u) or "?", UnitIsConnected(u) and 1 or 0, isDead(u) and 1 or 0)
       end
     end
   end
@@ -240,7 +256,7 @@ local function scanUnit(u, why)
     if why then add("AURAS", name, "?", why) end
     return
   end
-  if UnitIsDeadOrGhost(u) then
+  if isDead(u) then
     if st.set and next(st.set) then add("AURAS", name, "", "dead") end
     st.seen, st.set, st.sig, st.names = true, {}, nil, nil
     if why then add("AURAS", name, "", why) end
@@ -303,7 +319,7 @@ local function raidSnap()
       hp[i] = "x"; mp[i] = ""
     else
       local m = UnitHealthMax(u)
-      hp[i] = (UnitIsDeadOrGhost(u) or not m or m == 0) and "0" or tostring(math.floor(100 * UnitHealth(u) / m + 0.5))
+      hp[i] = (isDead(u) or not m or m == 0) and "0" or tostring(math.floor(100 * UnitHealth(u) / m + 0.5))
       local cur, mm = mana(u)
       mp[i] = (mm and mm > 0) and tostring(math.floor(100 * cur / mm + 0.5)) or ""
     end
@@ -317,9 +333,11 @@ local function sample()
   local units = groupUnits()
   for i = 1, table.getn(units) do
     local t = units[i] .. "target"
-    -- a dead mob is no longer attackable, so let a boss we are already tracking through to record its 0%
+    -- a dead boss counts only in the fight that is tracking it (to record its 0%); its corpse, targeted
+    -- for loot while the group is still in combat, must not open a new pull (1.12 corpses stay attackable)
+    local dead = UnitExists(t) and UnitIsDead(t)
     if UnitExists(t) and not UnitPlayerControlled(t)
-       and (UnitCanAttack("player", t) or (fight and UnitIsDead(t) and fight.bosses[UnitName(t) or ""])) then
+       and ((not dead and UnitCanAttack("player", t)) or (dead and fight and fight.bosses[UnitName(t) or ""])) then
       local name = UnitName(t)
       if name then
         local max = UnitHealthMax(t)

@@ -70,6 +70,7 @@ end
 FLASK = { name = "Flask of the Titans", id = 17626, tex = "INV_Potion_62" }
 MONGOOSE = { name = "Elixir of the Mongoose", id = 17538, tex = "INV_Potion_32" }
 FORT = { name = "Power Word: Fortitude", id = 10938, tex = "Spell_Holy_WordFortitude" }
+FEIGN = { name = "Feign Death", id = 5384, tex = "Interface\\Icons\\Ability_Rogue_FeignDeath" }
 SlashCmdList = {}
 
 -- group: player (priest), a druid in cat form, a hunter with a pet; UNITS[u] = data
@@ -117,7 +118,7 @@ function UnitHealth(u) return U(u).hp end
 function UnitHealthMax(u) return 100 end
 function UnitAffectingCombat(u) return COMBAT end
 function UnitPlayerControlled(u) return not U(u).hostile end
-function UnitCanAttack(a, u) local d = U(u); return d.hostile and d.hp > 0 end
+function UnitCanAttack(a, u) local d = U(u); return d.hostile end   -- 1.12: a corpse stays attackable
 function UnitClassification(u) return U(u).classif or "normal" end
 function UnitLevel(u) return U(u).level or 60 end
 function UnitPowerType(u) return U(u).ptype or 0 end
@@ -228,6 +229,22 @@ tick(4)
 fire("CHAT_MSG_LOOT", "Aldren receives loot: |cffa335ee|Hitem:16800:0:0:0|h[Arcanist Boots]|h|r.")
 fire("CHAT_MSG_MONSTER_YELL", "Impudent whelps!", "Ragnaros")
 fire("CHAT_MSG_MONSTER_EMOTE", "Molten Giant attempts to run away in fear!", "Molten Giant")
+-- the last one dies; its corpse, targeted for loot while trash still fights, is no new pull
+for _, u in ipairs({ "raid1", "raid2", "raid3" }) do TARGETS[u] = "boss3" end
+COMBAT = true
+tick(1)
+UNITS.boss3.hp = 0
+death("Lucifron")
+tick(3)
+COMBAT = false
+tick(4)
+-- the hunter feigns death: reads as dead, but is not
+UNITS.raid3.hp = 0
+UNITS.raid3.buffs = { MONGOOSE, FEIGN }
+tick(4)
+UNITS.raid3.hp = 100
+UNITS.raid3.buffs = { MONGOOSE }
+tick(4)
 UNITS.raid2.hp = 0                      -- dies: buffs gone
 tick(4)
 INSIDE = false
@@ -287,7 +304,10 @@ def run(flavour):
     check(any("|HP|Lucifron|60" in e for e in ev), "boss health sample")
     check(any("|END|Lucifron|0" in e for e in ev), "boss kill ends at 0%")
     ends = [e.split("|")[3] for e in ev if "|END|" in e]
-    check(ends == ["0", "0", "100"], "death between samples ends at 0%%, next same-name mob is a new fight %s" % ends)
+    check(ends == ["0", "0", "100", "0"], "death between samples ends at 0%%, next same-name mob is a new fight %s" % ends)
+    check(not any("|PULL|Lucifron|0" in e for e in ev), "a boss corpse targeted in combat is no new pull")
+    check(not any("|AURAS|Aldren||dead" in e for e in ev) and not any("Aldren:Hunter,2,1,1" in e for e in ev),
+          "feign death is not death")
     check(any(e.endswith("|TGT|Lucifron|Corvin") for e in ev) and any(e.endswith("|TGT|Lucifron|Bexley") for e in ev),
           "boss target changes")
     snaps = [e for e in ev if "|SNAP|" in e]
@@ -309,7 +329,7 @@ def run(flavour):
     seen = [i for i, e in enumerate(ev) if "|SEEN|Aldren|0" in e]
     back = [i for i, e in enumerate(ev) if e.endswith("|AURAS|Aldren|%s|back" % mongoose)]
     check(seen and back and back[0] > seen[0], "out of sight, then full list on return")
-    check(not any("|AURA|Aldren|-|" in e for e in ev), "out of sight is not a fade")
+    check(not any("|AURA|Aldren|-|" + mongoose in e for e in ev), "out of sight is not a fade")
     pulls = [e for e in ev if e.endswith("|pull") and "|AURAS|" in e]
     check(len(pulls) >= 3 and any("|AURAS|Aldren|%s|pull" % mongoose in e for e in pulls), "full list for everyone at the pull")
     check(any(e.endswith("|AURAS|Corvin||dead") for e in ev), "death clears buffs")
