@@ -76,4 +76,19 @@ const atPull = f.enriched.split("\r\n").filter(l => l.startsWith("11/29 21:10:00
 check(atPull.includes('"Flask of Supreme Power"') && atPull.includes('"Elixir of the Mongoose"'), "forge: pre-pull buffs re-applied " + JSON.stringify(atPull));
 check(f.plain.includes('"Ayla-Testrealm"'), "forge: realm added");
 
+
+// Raidtrace (v6) data: the addon's name for the same SavedVariables, and overheal from its "H" lines
+{
+  const t0 = new Date(2026, 10, 29, 21, 10, 3).getTime() / 1000;   // 21:10:03 local, the Renew tick above
+  const rt = LF.parseLuaSaved(`RaidtraceDB = { ["sessions"] = { { ["char"] = "Ayla", ["client"] = "1.12", ["ev"] = {
+    "1.0|ROSTER|enter|Ayla:Priest,1,1,0;Brannoc:Mage,1,1,0;Corvin:Hunter,1,1,0",
+    "${t0 + 0.4}|H|Brannoc|Ayla|Renew|300|120||p",
+  } } } }`);
+  const r2 = C.convert112(log, { raidscribe: rt });
+  const o2 = r2.text.split("\r\n").filter(Boolean);
+  check(r2.me === "Ayla", "Raidtrace data read under its new name");
+  check(/SPELL_PERIODIC_HEAL,.*"Renew",0x2,.*,300,300,120,0,nil$/.test(o2.find(l => /21:10:03\.000/.test(l)) || ""),
+    "overheal written from the addon's heal record");
+  check(r2.stats.overheal && r2.stats.overheal.filled === 1, "overheal count " + JSON.stringify(r2.stats.overheal));
+}
 process.exit(ok ? 0 : 1);

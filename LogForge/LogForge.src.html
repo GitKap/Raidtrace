@@ -44,8 +44,8 @@
   </section>
 
   <section class="card">
-    <label for="rs">RaidScribe data (optional)</label>
-    <p class="hint">WTF/Account/&lt;ACCOUNT&gt;/SavedVariables/RaidScribe.lua from the same player and night. Gives exact pulls,
+    <label for="rs">Raidtrace data (optional, recommended)</label>
+    <p class="hint">WTF/Account/&lt;ACCOUNT&gt;/SavedVariables/Raidtrace.lua (or RaidScribe.lua from the addon's old version) from the same player and night. Gives overheal on 1.12 logs, exact pulls,
       kills and each player's buffs at the pull.</p>
     <input type="file" id="rs" accept=".lua">
   </section>
@@ -54,7 +54,7 @@
     <div class="row">
       <div><label for="realm">Realm</label><input type="text" id="realm" placeholder="e.g. YourRealm"><p class="hint">Added to names that have none.</p></div>
       <div><label for="year">Year of the log</label><input type="number" id="year"><p class="hint">The log has no year.</p></div>
-      <div><label for="me">Your character (1.12 logs)</label><input type="text" id="me" placeholder="e.g. Ayla"><p class="hint">A 1.12 log says "You"; RaidScribe data fills this in.</p></div>
+      <div><label for="me">Your character (1.12 logs)</label><input type="text" id="me" placeholder="e.g. Ayla"><p class="hint">A 1.12 log says "You"; Raidtrace data fills this in.</p></div>
     </div>
     <div class="actions">
       <button id="go" disabled>Forge</button><span id="status"></span>

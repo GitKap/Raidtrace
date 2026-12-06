@@ -303,7 +303,12 @@ IGNORE||Your %s reputation has %*
 
     // who is who: RaidScribe's roster and pets beat guessing
     const players = new Set(), petOwner = new Map();
-    const sessions = opts.raidscribe && opts.raidscribe.RaidScribeDB && opts.raidscribe.RaidScribeDB.sessions;
+    const db = opts.raidscribe && (opts.raidscribe.RaidtraceDB || opts.raidscribe.RaidScribeDB);
+    const sessions = db && db.sessions;
+    // overheal: Raidtrace (v6+) writes every heal with its overheal ("H" lines); the 1.12 log has none.
+    // key caster|target|spell|amount -> [{ sec (local time of day), over, used }]
+    const overheal = new Map();
+    let healsSeen = 0, overFilled = 0;
     let me = opts.me || null;
     for (const s of sessions ? (Array.isArray(sessions) ? sessions : Object.values(sessions)) : []) {
       if (!me && s.char) me = s.char;
@@ -312,10 +317,38 @@ IGNORE||Your %s reputation has %*
         if (p[1] === "ROSTER") for (const e of (p[3] || "").split(";")) { const n = e.split(":")[0]; if (n) players.add(n); }
         else if (p[1] === "JOIN") players.add(p[2]);
         else if (p[1] === "PET" && p[3] && p[3] !== "-") petOwner.set(p[3], p[2]);
+        else if (p[1] === "H" && p[6] !== undefined && p[6] !== "") {
+          const d = new Date(parseFloat(p[0]) * 1000);
+          const key = `${p[2]}|${p[3]}|${p[4]}|${p[5]}`;
+          if (!overheal.has(key)) overheal.set(key, []);
+          overheal.get(key).push({ sec: d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000,
+            over: parseInt(p[6], 10), used: false });
+        }
       }
     }
     me = me || "Me";
     players.add(me);
+    let stats_overheal = null;
+    // the heal's overheal from the addon's record: same caster, target, spell and amount within 3 s (the log's clock
+    // and the addon's are the same machine's); 0 when the addon has none (target outside the group, no data)
+    function overhealOf(ts, v) {
+      const L = overheal.get(`${v.S}|${v.D}|${v.P}|${v.A}`);
+      if (!L) return 0;
+      const m = /(\d+):(\d+):(\d+)(?:\.(\d+))?/.exec(ts);
+      if (!m) return 0;
+      const sec = +m[1] * 3600 + +m[2] * 60 + +m[3] + (m[4] ? +("0." + m[4]) : 0);
+      let best = null, bd = 3;
+      for (const e of L) {
+        if (e.used) continue;
+        let d = Math.abs(e.sec - sec);
+        if (d > 43200) d = 86400 - d;   // across midnight
+        if (d <= bd) { best = e; bd = d; }
+      }
+      if (!best) return 0;
+      best.used = true;
+      overFilled++;
+      return Math.min(best.over, v.A);
+    }
     // not real pets: an unnamed one, a player's own name, a mind-controlled creature (it would turn every
     // mob of that name into a pet for the whole night)
     for (const [pet, owner] of [...petOwner]) {
@@ -428,8 +461,11 @@ IGNORE||Your %s reputation has %*
           const p = { Nature: "Thorns", Holy: "Retribution Aura", Fire: "Fire Shield", Shadow: "Shadow Shield" }[v.K] || "Damage Shield";
           line = `DAMAGE_SHIELD,${unit(v.S)},${unit(v.D)},${spell(p)},${dmgTail(v.A, school(v.K))}`; break;
         }
-        case "SPELL_HEAL": case "SPELL_PERIODIC_HEAL":
-          line = `${t.ev},${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${ADV},${v.A},${v.A},0,${tr.absorbed},${t.crit ? 1 : "nil"}`; break;
+        case "SPELL_HEAL": case "SPELL_PERIODIC_HEAL": {
+          healsSeen++;
+          const over = overhealOf(r.ts, v);
+          line = `${t.ev},${unit(v.S)},${unit(v.D)},${spell(v.P, false, v.S)},${ADV},${v.A},${v.A},${over},${tr.absorbed},${t.crit ? 1 : "nil"}`; break;
+        }
         case "SPELL_ENERGIZE": {
           if (v.W === "Happiness") break;   // pet happiness: no such resource in the newer format (4 = combo points)
           const pt = POWER[v.W] !== undefined ? POWER[v.W] : 0;
@@ -486,12 +522,14 @@ IGNORE||Your %s reputation has %*
       if (t.ev === "UNIT_DIED" || t.ev === "PARTY_KILL") died(v.D);
     }
     const total = parsed.length;
+    if (overheal.size) stats_overheal = { heals: healsSeen, filled: overFilled };
     const top = [...unknown.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15);
     return {
       text: out.join(eol) + eol,
       me,
       stats: { lines: total, written, ignored, unknown: [...unknown.values()].reduce((a, b) => a + b, 0),
-        players: [...guids.keys()].filter(n => kindOf(n) === "player").length, topUnknown: top },
+        players: [...guids.keys()].filter(n => kindOf(n) === "player").length, topUnknown: top,
+        overheal: stats_overheal },
     };
   }
 

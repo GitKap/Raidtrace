@@ -169,7 +169,8 @@
 
   // RaidScribe events -> { pulls: [{t, end, boss, enc, kill}], auras: [{t, name, list|null}] }
   function readRaidScribe(db) {
-    const sessions = (db && db.RaidScribeDB && db.RaidScribeDB.sessions) || [];
+    const sdb = db && (db.RaidtraceDB || db.RaidScribeDB);   // Raidtrace (v6+), or the addon's old name
+    const sessions = (sdb && sdb.sessions) || [];
     const pulls = [], snaps = [], yells = [];
     let sid = 0;
     for (const s of Array.isArray(sessions) ? sessions : Object.values(sessions)) {
@@ -290,6 +291,8 @@
       const st = conv.stats;
       notes.push(`1.12 log: ${st.written} of ${st.lines} lines converted (${st.ignored} without combat meaning, ${st.unknown} not understood), ${st.players} players. "You" = ${conv.me}.`);
       for (const [k, n] of st.topUnknown.slice(0, 5)) notes.push(`Not understood (${n}×): ${k}`);
+      if (st.overheal) notes.push(`Overheal from Raidtrace on ${st.overheal.filled} of ${st.overheal.heals} heals (the others: targets outside the group, out of range, or no data).`);
+      else notes.push("No overheal: the 1.12 log has none; Raidtrace 6+ data from the same night adds it.");
       body = conv.text;
       eol = "\r\n";
       lines = body.split(/\r?\n/);

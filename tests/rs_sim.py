@@ -1,4 +1,4 @@
-"""Runs RaidScribe.lua against a stubbed WoW API (lupa), as the 1.12 client (Lua 5.0 style
+"""Runs Raidtrace (all its files) against a stubbed WoW API (lupa), as the 1.12 client (Lua 5.0 style
 globals, run on Lua 5.5 with shims) and as the 1.14 client (real Lua 5.1, the newer group API,
 handler arguments, boolean logging switches), and checks the recorded session.
 
@@ -10,8 +10,11 @@ import sys
 
 from lupa import lua51, lua55
 
-ADDON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "RaidScribe", "RaidScribe.lua")
-CONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "RaidScribe", "Consumables.lua")
+D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Raidtrace")
+ADDON = os.path.join(D, "Raidtrace.lua")
+CONS = os.path.join(D, "Consumables.lua")
+HEAL = os.path.join(D, "Healing.lua")
+OPTS = os.path.join(D, "Options.lua")
 
 STUB = r'''
 local _G = _G
@@ -32,8 +35,30 @@ CHAT = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(self, m) table.insert(CHAT, m) end }
 FRAMES = {}
 REGISTERED = {}
+-- any UI object: unknown methods do nothing; Create* return another one; a few getters answer
+function stubobj(o)
+  o = o or {}
+  setmetatable(o, { __index = function(t, k)
+    if k == "GetStringWidth" or k == "GetEffectiveScale" then return function() return 1 end end
+    if k == "GetCenter" or k == "GetCursorPosition" then return function() return 0, 0 end end
+    if k == "IsShown" then return function() return rawget(t, "shown") end end
+    if k == "Show" then return function() rawset(t, "shown", true) end end
+    if k == "Hide" then return function() rawset(t, "shown", false) end end
+    if k == "GetChecked" then return function() return rawget(t, "checked") end end
+    if k == "SetChecked" then return function(_, v) rawset(t, "checked", v) end end
+    if k == "SetText" then return function(_, v) rawset(t, "text", v) end end
+    if k == "GetText" then return function() return rawget(t, "text") end end
+    if string.sub(k, 1, 6) == "Create" then return function() return stubobj() end end
+    return function() end
+  end })
+  return o
+end
+UIParent, Minimap, GameTooltip, ChatFontNormal = stubobj(), stubobj(), stubobj(), {}
+UISpecialFrames = {}
+function GetCursorPosition() return 0, 0 end
 function CreateFrame(kind, name)
-  local f = { scripts = {}, events = {} }
+  local f = stubobj({ scripts = {}, events = {} })
+  if name then _G[name] = f end
   f.RegisterEvent = function(self, e)
     if MODERN_SIM and (e == "RAID_ROSTER_UPDATE" or e == "PARTY_MEMBERS_CHANGED") then
       error("Attempt to register unknown event \"" .. e .. "\"")
@@ -75,10 +100,10 @@ SlashCmdList = {}
 
 -- group: player (priest), a druid in cat form, a hunter with a pet; UNITS[u] = data
 UNITS = {
-  player = { name = "Bexley", class = "Priest", hp = 100, mana = 80, ptype = 0, mmax = 100, buffs = {} },
+  player = { name = "Bexley", class = "Priest", hp = 4000, hpmax = 4000, mana = 80, ptype = 0, mmax = 100, buffs = {} },
   raid1 = { alias = "player" },
-  raid2 = { name = "Corvin", class = "Druid", hp = 100, mana = 60, ptype = 3, mmax = 100, group = 1, buffs = {} },
-  raid3 = { name = "Aldren", class = "Hunter", hp = 100, mana = 90, ptype = 0, mmax = 100, group = 2, buffs = {} },
+  raid2 = { name = "Corvin", class = "Druid", hp = 4000, hpmax = 4000, mana = 60, ptype = 3, mmax = 100, group = 1, buffs = {} },
+  raid3 = { name = "Aldren", class = "Hunter", hp = 4000, hpmax = 4000, mana = 90, ptype = 0, mmax = 100, group = 2, buffs = {} },
   raidpet3 = { name = "Koda", hp = 100 },
   boss = { name = "Lucifron", hp = 100, hostile = true, classif = "worldboss", level = -1 },
   boss2 = { name = "Lucifron", hp = 100, hostile = true, classif = "worldboss", level = -1 },
@@ -115,7 +140,7 @@ function UnitIsConnected(u) return U(u) ~= nil end
 function UnitIsDeadOrGhost(u) local d = U(u); return d and d.hp == 0 end
 function UnitIsDead(u) local d = U(u); return d and d.hp == 0 end
 function UnitHealth(u) return U(u).hp end
-function UnitHealthMax(u) return 100 end
+function UnitHealthMax(u) return U(u).hpmax or 100 end
 function UnitAffectingCombat(u) return COMBAT end
 function UnitPlayerControlled(u) return not U(u).hostile end
 function UnitCanAttack(a, u) local d = U(u); return d.hostile end   -- 1.12: a corpse stays attackable
@@ -159,6 +184,29 @@ function death(name)
   end
 end
 function ReloadUI() RELOADED = true end
+-- heals in a boss fight: the same four heals on both clients (1.12 as chat messages, 1.14 as combat log events
+-- with the log's own overheal, deliberately 100 below the estimate on the Flash Heal)
+function HEALS()
+  UNITS.raid2.hp = 3000; fire("UNIT_HEALTH", "raid2")
+  UNITS.player.hp = 3500; fire("UNIT_HEALTH", "player")
+  if MODERN_SIM then
+    CLEU = { 0, "SPELL_HEAL", false, "P-1", "Bexley", 0, 0, "P-2", "Corvin", 0, 0, 2061, "Flash Heal", 2, 1500, 400, 0, false }
+    fire("COMBAT_LOG_EVENT_UNFILTERED")
+    CLEU = { 0, "SPELL_PERIODIC_HEAL", false, "P-1", "Bexley", 0, 0, "P-2", "Corvin", 0, 0, 139, "Renew", 2, 200, 200, 0, false }
+    fire("COMBAT_LOG_EVENT_UNFILTERED")
+    CLEU = { 0, "SPELL_HEAL", false, "P-1", "Bexley", 0, 0, "P-1", "Bexley", 0, 0, 2060, "Greater Heal", 2, 2000, 1500, 0, true }
+    fire("COMBAT_LOG_EVENT_UNFILTERED")
+    CLEU = { 0, "SPELL_PERIODIC_HEAL", false, "P-1", "Bexley", 0, 0, "Pet-9", "Koda", 0, 0, 139, "Renew", 2, 100, 0, 0, false }
+    fire("COMBAT_LOG_EVENT_UNFILTERED")
+  else
+    fire("CHAT_MSG_SPELL_SELF_BUFF", "Your Flash Heal heals Corvin for 1500.")
+    fire("CHAT_MSG_SPELL_PERIODIC_FRIENDLYPLAYER_BUFFS", "Corvin gains 200 health from your Renew.")
+    fire("CHAT_MSG_SPELL_SELF_BUFF", "Your Greater Heal critically heals you for 2000.")
+    fire("CHAT_MSG_SPELL_PERIODIC_FRIENDLYPLAYER_BUFFS", "Koda gains 100 health from your Renew.")
+    fire("CHAT_MSG_SPELL_FRIENDLYPLAYER_BUFF", "Stranger's Heal heals Corvin for 300.")   -- not in the group: skipped
+  end
+  UNITS.raid2.hp = 4000; UNITS.player.hp = 4000
+end
 
 function fire(ev, a1, a2)
   for _, f in ipairs(FRAMES) do
@@ -183,7 +231,7 @@ end
 SCENARIO = r'''
 UNITS.raid2.buffs = { FLASK, FORT }   -- flask drunk before anyone zoned in
 UNITS.player.buffs = { FORT }
-fire("ADDON_LOADED", "RaidScribe")
+fire("ADDON_LOADED", "Raidtrace")
 fire("VARIABLES_LOADED")
 fire("PLAYER_ENTERING_WORLD")
 tick(3)
@@ -209,6 +257,7 @@ COMBAT = true
 tick(1)
 UNITS.boss.hp = 60
 UNITS.player.mana = 40
+HEALS()
 tick(2)
 TARGETS.boss = "raid1"
 UNITS.boss.hp = 0
@@ -242,7 +291,7 @@ tick(4)
 UNITS.raid3.hp = 0
 UNITS.raid3.buffs = { MONGOOSE, FEIGN }
 tick(4)
-UNITS.raid3.hp = 100
+UNITS.raid3.hp = 4000
 UNITS.raid3.buffs = { MONGOOSE }
 tick(4)
 UNITS.raid2.hp = 0                      -- dies: buffs gone
@@ -274,9 +323,11 @@ def run(flavour):
     rt.execute(STUB)
     rt.execute(open(ADDON).read())
     rt.execute(open(CONS).read())
+    rt.execute(open(HEAL).read())
+    rt.execute(open(OPTS).read())
     rt.execute(SCENARIO)
     g = rt.globals()
-    sessions = g.RaidScribeDB.sessions
+    sessions = g.RaidtraceDB.sessions
     ok = True
 
     def check(cond, what):
@@ -287,8 +338,9 @@ def run(flavour):
     if not modern:
         bad = lua50_lint(open(ADDON).read())
         check(not bad, "addon source stays Lua 5.0, no _G %s" % bad[:5])
-        bad = [b for b in lua50_lint(open(CONS).read()) if not b.endswith("gmatch")]
-        check(not bad, "Consumables.lua stays Lua 5.0 %s" % bad[:5])
+        for path in (CONS, HEAL, OPTS):
+            bad = [b for b in lua50_lint(open(path).read()) if not b.endswith("gmatch")]
+            check(not bad, "%s stays Lua 5.0 %s" % (os.path.basename(path), bad[:5]))
     check(len(sessions) == 1, "one session recorded")
     s = sessions[1]
     ev = [s.ev[i] for i in range(1, len(s.ev) + 1)]
@@ -338,9 +390,45 @@ def run(flavour):
     check("LEAD" not in kinds, "raid leader chat not recorded by default")
     calls = [g.LOGCALLS[i] for i in range(1, len(g.LOGCALLS) + 1)]
     want = ["combat=true", "combat=false"] if modern else ["combat=1", "combat=0"]
+    # healing and overheal
+    H = [e for e in ev if "|H|" in e]
+    if modern:
+        check(any(e.endswith("|H|Bexley|Corvin|Flash Heal|1500|400|500|") for e in H), "1.14: log overheal kept, estimate next to it %s" % H[:1])
+    else:
+        check(any(e.endswith("|H|Bexley|Corvin|Flash Heal|1500|500||") for e in H), "1.12: overheal from the target's health %s" % H[:1])
+        check(any(e.endswith("|H|Bexley|Bexley|Greater Heal|2000|1500||c") for e in H), "1.12: crit on yourself")
+        check(not any("|Stranger|" in e for e in H), "heals from outside the group skipped")
+    check(any(e.endswith("|H|Bexley|Corvin|Renew|200|200|" + ("200" if modern else "") + "|p") for e in H),
+          "a second heal sees the first one's health (tick fully over)")
+    check(any(e.endswith("|H|Bexley|Koda|Renew|100|" + ("0|" if modern else "|") + "|p") for e in H), "heal on a pet: overheal unknown on 1.12")
+    hs = s.heal.Bexley
+    want_over = 2100 if modern else 2200
+    check(hs[1] == 3800 and hs[2] == want_over and hs[3] == (0 if modern else 100) and hs[4] == 4,
+          "session totals amount/over/unknown/n %s" % [hs[1], hs[2], hs[3], hs[4]])
+    check(any("|HEALS|Lucifron|Bexley:3800:%d:" % want_over in e for e in ev), "per-fight HEALS line")
+    chat = [g.CHAT[i] for i in range(1, len(g.CHAT) + 1)]
+    check(any("Lucifron (" in c and "overheal" in c for c in chat), "chat summary after the boss fight")
+    if not modern:
+        A = g.RaidtraceAPI
+        r = A.parseHeal("Ilsa's Flash of Light critically heals Moren's Pet for 12.")
+        check(r and r[0] == "Ilsa" and r[1] == "Moren's Pet" and r[2] == "Flash of Light" and r[3] == 12 and r[4],
+              "parser: crit, a name with 's %s" % (list(r) if r else r,))
+        r = A.parseHeal("You gain 30 health from Ilsa's Renew.")
+        check(r and r[0] == "Ilsa" and r[1] == "Bexley" and r[2] == "Renew" and r[5], "parser: periodic on you from another")
+        pat = A.fmtPattern("%2$s erhält %1$d Gesundheit.")
+        check(pat[0] == "^(.-) erhält (%d+) Gesundheit%.$" and list(pat[1].values()) == [2, 1], "positional templates %s" % (pat[0],))
+    # the windows build and show (the look is checked in game)
+    g.RaidtraceOptions_Toggle()
+    g.RaidtraceHeal_Toggle("session")
+    g.tick(2)
+    Hh = g.RaidtraceHeal
+    rows = Hh.rowsOf(s.heal)
+    check(rows[1].name == "Bexley" and rows[1].eff == 3800 - want_over, "healing rows")
+    txt = Hh.exportText("session")
+    check(txt.startswith("```") and "Bexley" in txt and "overheal" in txt, "healing export " + repr(txt[:120]))
     check(calls == want and not g.LOG.combat and not g.LOG.chat, "combat log on and back off, chat log untouched %s" % calls)
     # consumables window: catalog, last pull, now, export (the UI itself is checked in game)
-    C = g.RaidScribeCons
+    C = g.RaidtraceCons
     l1, l2, l3 = C.lookup("Flask of the Titans"), C.lookup("Mana Regeneration@18194"), C.lookup("Health II")
     check(l1[3] == "Flask" and l2[4] == "Nightfin" and l3[4] == "Fortitude", "catalog: by name, by id, aura name differs from item")
     lp = C.rowsLastPull()

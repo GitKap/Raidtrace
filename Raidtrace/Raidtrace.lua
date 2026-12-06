@@ -1,23 +1,24 @@
--- RaidScribe: records what the combat log can't show, for after-raid reports and LogForge.
+-- Raidtrace: records what the combat log can't show, for after-raid reports and LogForge.
 -- In any dungeon or raid (not battlegrounds) it turns the combat log on and writes a session to
--- RaidScribeDB: raid roster with groups, pet owners, every group member's buffs (full list at
+-- RaidtraceDB: raid roster with groups, pet owners, every group member's buffs (full list at
 -- first sight and at every boss pull, changes in between, and when someone is out of sight),
--- boss health and the boss's target (from the group's targets), raid health and mana every 2 s
--- during boss fights, loot, boss yells and emotes, and system messages. Players' chat (raid
--- warnings, raid leader) and the chat log only with /rs chat on.
+-- boss health and the boss's target (from the group's targets), raid health and mana every
+-- second during boss fights (0.5 s or 2 s in the options), every heal with its overheal (the 1.12
+-- combat log has none), loot, boss yells and emotes, and system messages. Players' chat (raid
+-- warnings, raid leader) and the chat log only when switched on in the options.
 -- SavedVariables reach disk only on /reload, logout or exit. The chat log is buffered too, so
--- the optional self-whisper markers (/rs markers on) do not survive a crash either.
+-- the optional self-whisper markers do not survive a crash either.
 -- One file for two clients. 1.12 runs Lua 5.0 (no # operator, event args in globals); 1.14
 -- Classic Era (on vanilla servers through a proxy) runs Lua 5.1 with the newer group API,
 -- handler arguments and boolean logging switches. The code sticks to Lua 5.0.
 -- It never changes your target, so target-swap range checks (pfUI) are unaffected.
 
-local VERSION = 5
+local VERSION = 6
 local MAX_SESSIONS = 30
-local TICK = 1.0          -- seconds between health samples while the group fights
-local SNAP_EVERY = 2      -- ticks between raid health/mana snapshots in boss fights
+local TICK = 0.5          -- seconds between boss health/target samples while the group fights
 local IDLE_END = 3        -- seconds with nobody in combat that end a fight
-local MARK = "[RS]"
+local MARK = "[Raidtrace]"
+local SNAP_CHOICES = { 0.5, 1, 2 }   -- seconds between raid health/mana snapshots in boss fights (option "snap")
 local AURA_PASS = 3      -- seconds for one buff scan over the whole group
 local MAX_BUFFS = 32
 
@@ -60,7 +61,7 @@ local function isDead(u)
   return UnitIsDeadOrGhost(u) and not feigning(u)
 end
 
-local f = CreateFrame("Frame", "RaidScribeFrame")
+local f = CreateFrame("Frame", "RaidtraceFrame")
 local session, fight
 local loggingSetByUs = { combat = false, chat = false }
 local roster = {}         -- name -> "class,group,online,dead"
@@ -68,8 +69,8 @@ local pets = {}           -- owner -> pet name
 local petsDirty = false
 local rosterDirty = false
 local elapsed, idle = 0, 0
-local saveAt               -- seconds until an automatic /reload after a boss fight (/rs autosave on)
-local testMode = false    -- /rs test: record outside instances and treat every hostile target as a boss
+local saveAt               -- seconds until an automatic /reload after a boss fight (option "autosave")
+local testMode = false    -- /rtrace test: record outside instances and treat every hostile target as a boss
 local zoneCheck = 0       -- seconds until the next zone check; the zone name lags the loading screen
 
 -- clock: time() has 1 s resolution, GetTime() has ms; combine them
@@ -81,12 +82,20 @@ local function now()
 end
 
 local function say(msg)
-  DEFAULT_CHAT_FRAME:AddMessage("|cffd8b24eRaidScribe:|r " .. msg)
+  DEFAULT_CHAT_FRAME:AddMessage("|cffd8b24eRaidtrace:|r " .. msg)
 end
 
 local function opt()
-  RaidScribeDB.opt = RaidScribeDB.opt or {}
-  return RaidScribeDB.opt
+  RaidtraceDB.opt = RaidtraceDB.opt or {}
+  return RaidtraceDB.opt
+end
+
+-- options with their defaults (nil in the saved table = default)
+local DEFAULTS = { chat = false, markers = false, autosave = false, heals = true, snap = 1, minimap = true, summary = true }
+local function get(k)
+  local v = opt()[k]
+  if v == nil then return DEFAULTS[k] end
+  return v
 end
 
 local function add(kind, a, b, c)
@@ -100,7 +109,7 @@ end
 
 local function mark(text)
   -- live marker: a whisper to yourself lands in WoWChatLog.txt straight away
-  if not opt().markers or not session or not session.raid then return end
+  if not get("markers") or not session or not session.raid then return end
   SendChatMessage(MARK .. " " .. text, "WHISPER", nil, UnitName("player"))
 end
 
@@ -206,12 +215,12 @@ local tip
 
 local function tipName(u, i)
   if not tip then
-    tip = CreateFrame("GameTooltip", "RaidScribeTip", nil, "GameTooltipTemplate")
+    tip = CreateFrame("GameTooltip", "RaidtraceTip", nil, "GameTooltipTemplate")
   end
   tip:SetOwner(WorldFrame, "ANCHOR_NONE")
   tip:ClearLines()
   tip:SetUnitBuff(u, i)
-  local line = getglobal("RaidScribeTipTextLeft1")
+  local line = getglobal("RaidtraceTipTextLeft1")
   return line and line:GetText()
 end
 
@@ -297,6 +306,163 @@ local function auraStep(dt)
   end
 end
 
+-- ---------- healing and overheal ----------
+-- H|caster|target|spell|amount|over|est|flags   one line per heal by a group member (option "heals")
+--   over: the overheal ("" when unknown: a target outside the group, whose health the game gives in percent)
+--   est:  1.14 only, this addon's own estimate next to the combat log's overheal (a cross-check)
+--   flags: c = critical, p = a tick of a heal over time
+-- HEALS|boss|name:amount:over:unknown;...       per boss fight, at its end
+-- How overheal is known on 1.12: the heal message has no overheal, but UNIT_HEALTH gives a group
+-- member's exact health on every change, and the client gets the heal message before the health
+-- update that follows it. So the health known at the message is the health before the heal:
+-- over = amount - (max - health). The heal is added to the known health, so a second heal in the
+-- same instant sees the first. Checked against server-side data over a 40-player raid night: the
+-- same overheal as the server's within 0.1 % for every healer.
+local hpKnown = {}   -- name -> { cur, max }
+
+local function groupUnit(u)
+  return u == "player" or string.find(u or "", "^raid%d+$") or string.find(u or "", "^party%d$")
+end
+
+local function noteHealth(u)
+  local name = UnitName(u)
+  if not name then return end
+  local m = UnitHealthMax(u)
+  if not m or m <= 100 or not UnitIsConnected(u) then hpKnown[name] = nil; return end   -- percent only
+  local st = hpKnown[name]
+  if not st then st = {}; hpKnown[name] = st end
+  st.cur, st.max = UnitHealth(u), m
+end
+
+local function healTotals(t, who, spell, amount, over)
+  local r = t[who]
+  if not r then r = { 0, 0, 0, 0, sp = {} }; t[who] = r end   -- amount, overheal, amount with unknown overheal, heals
+  local sp = r.sp[spell]
+  if not sp then sp = { 0, 0, 0, 0 }; r.sp[spell] = sp end
+  local x = { r, sp }
+  for i = 1, 2 do
+    local v = x[i]
+    v[1] = v[1] + amount
+    if over then v[2] = v[2] + over else v[3] = v[3] + amount end
+    v[4] = v[4] + 1
+  end
+end
+
+local function stripRealm(n)
+  if not n then return nil end
+  return (string.gsub(n, "%-.*$", ""))
+end
+
+-- one heal seen in the combat log; logOver = the log's overheal (1.14), nil on 1.12
+local function healed(caster, target, spell, amount, crit, periodic, logOver)
+  if not session or not caster or not target or not amount then return end
+  caster, target = stripRealm(caster), stripRealm(target)
+  if not roster[caster] then return end   -- the group's heals only
+  local st, est = hpKnown[target], nil
+  if st then
+    est = amount - (st.max - st.cur)
+    if est < 0 then est = 0 end
+    st.cur = st.cur + amount
+    if st.cur > st.max then st.cur = st.max end
+  end
+  local over = est
+  if logOver then over = logOver end
+  spell = spell or "?"
+  healTotals(session.heal, caster, spell, amount, over)
+  if fight then healTotals(fight.heal, caster, spell, amount, over) end
+  if get("heals") then
+    add("H", caster, target, spell .. "|" .. amount .. "|" .. (over or "") .. "|" .. ((logOver and est) or "") .. "|"
+      .. (crit and "c" or "") .. (periodic and "p" or ""))
+  end
+end
+
+-- 1.12: the heal messages, as patterns built from the client's own templates (any language)
+local function fmtPattern(fmt)
+  local p, order, i, n = "^", {}, 1, 0
+  local len = string.len(fmt)
+  while i <= len do
+    local c = string.sub(fmt, i, i)
+    if c == "%" then
+      local _, e, pos, kind = string.find(fmt, "^(%d?)%$?([sd])", i + 1)
+      if e then
+        n = n + 1
+        table.insert(order, (pos ~= "" and tonumber(pos)) or n)
+        if kind == "d" then p = p .. "(%d+)" else p = p .. "(.-)" end
+        i = e + 1
+      else
+        p = p .. "%%"
+        i = i + 2
+      end
+    else
+      if string.find(c, "[%(%)%.%+%-%*%?%[%]%^%$]") then p = p .. "%" .. c else p = p .. c end
+      i = i + 1
+    end
+  end
+  return p .. "$", order
+end
+
+-- template, English text (when the global is missing), what its arguments are, flags; tried in this order
+-- (crits before plain heals, "you" before another name, "X's spell" before a bare spell name)
+local HEAL_TEMPLATES = {
+  { "HEALEDCRITSELFSELF", "Your %s critically heals you for %d.", { "spell", "amount" }, "c", "me", "me" },
+  { "HEALEDCRITSELFOTHER", "Your %s critically heals %s for %d.", { "spell", "target", "amount" }, "c", "me" },
+  { "HEALEDCRITOTHERSELF", "%s's %s critically heals you for %d.", { "caster", "spell", "amount" }, "c", nil, "me" },
+  { "HEALEDCRITOTHEROTHER", "%s's %s critically heals %s for %d.", { "caster", "spell", "target", "amount" }, "c" },
+  { "HEALEDSELFSELF", "Your %s heals you for %d.", { "spell", "amount" }, "", "me", "me" },
+  { "HEALEDSELFOTHER", "Your %s heals %s for %d.", { "spell", "target", "amount" }, "", "me" },
+  { "HEALEDOTHERSELF", "%s's %s heals you for %d.", { "caster", "spell", "amount" }, "", nil, "me" },
+  { "HEALEDOTHEROTHER", "%s's %s heals %s for %d.", { "caster", "spell", "target", "amount" }, "" },
+  { "PERIODICAURAHEALOTHERSELF", "You gain %d health from %s's %s.", { "amount", "caster", "spell" }, "p", nil, "me" },
+  { "PERIODICAURAHEALSELFSELF", "You gain %d health from %s.", { "amount", "spell" }, "p", "me", "me" },
+  { "PERIODICAURAHEALSELFOTHER", "%s gains %d health from your %s.", { "target", "amount", "spell" }, "p", "me" },
+  { "PERIODICAURAHEALOTHEROTHER", "%s gains %d health from %s's %s.", { "target", "amount", "caster", "spell" }, "p" },
+}
+local healPatterns
+
+local function buildHealPatterns()
+  healPatterns = {}
+  for i = 1, table.getn(HEAL_TEMPLATES) do
+    local t = HEAL_TEMPLATES[i]
+    local fmt = (getglobal and getglobal(t[1])) or t[2]
+    local pat, order = fmtPattern(fmt)
+    table.insert(healPatterns, { pat = pat, order = order, roles = t[3], flags = t[4], caster = t[5], target = t[6] })
+  end
+end
+
+local function parseHeal(msg)
+  if not healPatterns then buildHealPatterns() end
+  for i = 1, table.getn(healPatterns) do
+    local h = healPatterns[i]
+    local _, _, a1, a2, a3, a4 = string.find(msg, h.pat)
+    if a1 then
+      local caps, v = { a1, a2, a3, a4 }, {}
+      for k = 1, table.getn(h.order) do v[h.roles[h.order[k]]] = caps[k] end
+      local me = UnitName("player")
+      return (h.caster and me) or v.caster, (h.target and me) or v.target, v.spell, tonumber(v.amount),
+        h.flags == "c", h.flags == "p"
+    end
+  end
+end
+
+local HEAL_EVENTS = {
+  CHAT_MSG_SPELL_SELF_BUFF = true, CHAT_MSG_SPELL_PARTY_BUFF = true, CHAT_MSG_SPELL_FRIENDLYPLAYER_BUFF = true,
+  CHAT_MSG_SPELL_PERIODIC_SELF_BUFFS = true, CHAT_MSG_SPELL_PERIODIC_PARTY_BUFFS = true,
+  CHAT_MSG_SPELL_PERIODIC_FRIENDLYPLAYER_BUFFS = true,
+}
+
+local function healRows(t)
+  -- "name:amount:over:unknown;..." biggest first
+  local l = {}
+  for n, r in pairs(t) do table.insert(l, { n, r }) end
+  table.sort(l, function(a, b) return a[2][1] > b[2][1] end)
+  local out = {}
+  for i = 1, table.getn(l) do
+    local r = l[i][2]
+    table.insert(out, l[i][1] .. ":" .. r[1] .. ":" .. r[2] .. ":" .. r[3])
+  end
+  return table.concat(out, ";")
+end
+
 -- ---------- boss health ----------
 local function isBoss(u)
   if testMode then return true end
@@ -366,7 +532,7 @@ local function sample()
       if not fight.boss then
         fight.boss = name
         snapshot("pull " .. name)
-        fight.order = {}
+        fight.order, fight.pullT, fight.snapIn = {}, now(), 0
         for n in pairs(roster) do table.insert(fight.order, n) end
         table.sort(fight.order)
         add("ORDER", table.concat(fight.order, ","))
@@ -385,13 +551,16 @@ local function sample()
     end
   end
   if fight.order then
-    fight.ticks = fight.ticks + 1
-    if fmod(fight.ticks, SNAP_EVERY) == 1 then raidSnap() end
+    fight.snapIn = fight.snapIn - TICK
+    if fight.snapIn <= 0 then
+      fight.snapIn = get("snap")
+      raidSnap()
+    end
   end
 end
 
 local function startFight()
-  fight = { bosses = {}, last = {}, tgt = {}, ticks = 0 }
+  fight = { bosses = {}, last = {}, tgt = {}, snapIn = 0, heal = {}, t0 = now() }
   add("COMBAT")
 end
 
@@ -400,11 +569,15 @@ local function endFight()
   if fight.boss then
     local pct = fight.last[fight.boss] or -1
     add("END", fight.boss, pct)
+    if next(fight.heal) then add("HEALS", fight.boss, healRows(fight.heal)) end
+    session.lastFight = { boss = fight.boss, start = fight.pullT, len = now() - (fight.pullT or now()), pct = pct,
+                          heal = fight.heal }
     mark("END " .. fight.boss .. " " .. (pct == 0 and "dead" or (pct .. "%")))
-    if opt().autosave and session.raid then
+    if get("summary") and RaidtraceHeal_FightSummary then RaidtraceHeal_FightSummary(session.lastFight) end
+    if get("autosave") and session.raid then
       -- SavedVariables only reach disk on reload or logout; a crash loses the whole night otherwise
       saveAt = 8
-      say("saving in 8 s with a UI reload (/rs autosave off to stop).")
+      say("saving in 8 s with a UI reload (autosave: /rtrace to switch it off).")
     end
   else
     add("COMBAT_END")
@@ -442,15 +615,18 @@ local function startSession()
   local zone = GetRealZoneText() or "?"
   session = { v = VERSION, zone = zone, kind = kind or "?", char = UnitName("player"),
               realm = GetRealmName(), start = date("%Y-%m-%d %H:%M:%S"), t0 = now(),
-              raid = numRaid() > 0, client = MODERN and "1.14" or "1.12", ev = {} }
-  table.insert(RaidScribeDB.sessions, session)
-  while table.getn(RaidScribeDB.sessions) > MAX_SESSIONS do table.remove(RaidScribeDB.sessions, 1) end
+              raid = numRaid() > 0, client = MODERN and "1.14" or "1.12", ev = {}, heal = {} }
+  table.insert(RaidtraceDB.sessions, session)
+  while table.getn(RaidtraceDB.sessions) > MAX_SESSIONS do table.remove(RaidtraceDB.sessions, 1) end
   if not LoggingCombat() then LoggingCombat(ON); loggingSetByUs.combat = true end
-  if opt().chat and not LoggingChat() then LoggingChat(ON); loggingSetByUs.chat = true end
+  if get("chat") and not LoggingChat() then LoggingChat(ON); loggingSetByUs.chat = true end
   snapshot("enter")
   add("ZONE", zone)
   auraState, auraQueue, auraPos, auraCarry = {}, {}, 1, 0
-  say("recording " .. zone .. " (combat log on" .. (opt().chat and ", chat log on" or "") .. ").")
+  hpKnown = {}
+  local units = groupUnits()
+  for i = 1, table.getn(units) do noteHealth(units[i]) end
+  say("recording " .. zone .. " (combat log on" .. (get("chat") and ", chat log on" or "") .. ").")
 end
 
 local function stopSession(why)
@@ -458,8 +634,8 @@ local function stopSession(why)
   endFight()
   if table.getn(session.ev) <= 2 then
     -- nothing but the zone-in roster: drop it
-    for i = table.getn(RaidScribeDB.sessions), 1, -1 do
-      if RaidScribeDB.sessions[i] == session then table.remove(RaidScribeDB.sessions, i) end
+    for i = table.getn(RaidtraceDB.sessions), 1, -1 do
+      if RaidtraceDB.sessions[i] == session then table.remove(RaidtraceDB.sessions, i) end
     end
   else
     add("STOP", why)
@@ -486,7 +662,7 @@ local CHAT = {
   CHAT_MSG_MONSTER_SAY = "SAY", CHAT_MSG_RAID_WARNING = "WARN", CHAT_MSG_RAID_LEADER = "LEAD",
   CHAT_MSG_SYSTEM = "SYS",
 }
-local PLAYER_CHAT = { WARN = true, LEAD = true }   -- recorded only with /rs chat on
+local PLAYER_CHAT = { WARN = true, LEAD = true }   -- recorded only with the option "chat"
 
 f:RegisterEvent("VARIABLES_LOADED")
 f:RegisterEvent("ADDON_LOADED")
@@ -500,16 +676,19 @@ else
   f:RegisterEvent("RAID_ROSTER_UPDATE")
   f:RegisterEvent("PARTY_MEMBERS_CHANGED")
   f:RegisterEvent("CHAT_MSG_COMBAT_HOSTILE_DEATH")
+  for e in pairs(HEAL_EVENTS) do f:RegisterEvent(e) end
 end
+f:RegisterEvent("UNIT_HEALTH")
+f:RegisterEvent("UNIT_MAXHEALTH")
 f:RegisterEvent("PLAYER_LOGOUT")
 f:RegisterEvent("UNIT_PET")
 for e in pairs(CHAT) do f:RegisterEvent(e) end
 
 f:SetScript("OnEvent", function(_, event, arg1, arg2)
   if not event then event, arg1, arg2 = getglobal("event"), getglobal("arg1"), getglobal("arg2") end   -- 1.12
-  if event == "VARIABLES_LOADED" or (event == "ADDON_LOADED" and arg1 == "RaidScribe") then
-    RaidScribeDB = RaidScribeDB or {}
-    RaidScribeDB.sessions = RaidScribeDB.sessions or {}
+  if event == "VARIABLES_LOADED" or (event == "ADDON_LOADED" and arg1 == "Raidtrace") then
+    RaidtraceDB = RaidtraceDB or {}
+    RaidtraceDB.sessions = RaidtraceDB.sessions or {}
     if not opt().v3 then opt().markers = false; opt().v3 = true end
   elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
     zoneCheck = 2
@@ -518,10 +697,19 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
       rosterDirty = true
       if numRaid() > 0 then session.raid = true end
     end
+  elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
+    if session and groupUnit(arg1) then noteHealth(arg1) end
+  elseif HEAL_EVENTS[event] then
+    if session then
+      local caster, target, spell, amount, crit, periodic = parseHeal(arg1 or "")
+      if amount then healed(caster, target, spell, amount, crit, periodic) end
+    end
   elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
-    if fight then
-      local _, sub, _, _, _, _, _, _, destName = CombatLogGetCurrentEventInfo()
-      if sub == "UNIT_DIED" then died(destName) end
+    local _, sub, _, _, srcName, _, _, _, destName, _, _, _, spellName, _, amount, over, _, crit = CombatLogGetCurrentEventInfo()
+    if sub == "UNIT_DIED" then
+      if fight then died(destName) end
+    elseif session and (sub == "SPELL_HEAL" or sub == "SPELL_PERIODIC_HEAL") then
+      healed(srcName, destName, spellName, amount, crit, sub == "SPELL_PERIODIC_HEAL", over)
     end
   elseif event == "CHAT_MSG_COMBAT_HOSTILE_DEATH" then
     -- "Giant Buzzard dies." or "You have slain Giant Buzzard!"
@@ -534,7 +722,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     if session then endFight(); add("LOGOUT") end
   elseif session and event == "CHAT_MSG_MONSTER_EMOTE" and string.find(arg1 or "", "run away in fear") then
     -- fleeing trash, dozens per AoE pull
-  elseif session and CHAT[event] and (not PLAYER_CHAT[CHAT[event]] or opt().chat) then
+  elseif session and CHAT[event] and (not PLAYER_CHAT[CHAT[event]] or get("chat")) then
     if event == "CHAT_MSG_SYSTEM" or event == "CHAT_MSG_LOOT" then add(CHAT[event], arg1)
     else add(CHAT[event], arg2 or "?", arg1) end
   end
@@ -544,7 +732,7 @@ f:SetScript("OnUpdate", function(_, dt)
   dt = dt or arg1
   if zoneCheck > 0 then
     zoneCheck = zoneCheck - dt
-    if zoneCheck <= 0 and RaidScribeDB then checkZone() end
+    if zoneCheck <= 0 and RaidtraceDB then checkZone() end
   end
   if saveAt then
     saveAt = saveAt - dt
@@ -569,55 +757,82 @@ f:SetScript("OnUpdate", function(_, dt)
   end
 end)
 
--- for the consumables window (Consumables.lua)
-RaidScribeAPI = {
+-- for the windows (Consumables.lua, Healing.lua, Options.lua)
+local function status()
+  if not RaidtraceDB then return "loading" end
+  if session then
+    return string.format("Recording %s since %s: %d events%s.", session.zone, string.sub(session.start, 12, 16),
+      table.getn(session.ev), fight and (fight.boss and (", fighting " .. fight.boss) or ", in combat") or "")
+  end
+  return "Not recording (starts by itself in a dungeon or raid). " .. table.getn(RaidtraceDB.sessions) .. " sessions stored."
+end
+
+local function setTest(on)
+  testMode = on and true or false
+  checkZone()
+end
+
+RaidtraceAPI = {
+  version = VERSION,
   units = function() return groupUnits() end,
   buffs = function(u, st) return readBuffs(u, st) end,
-  db = function() return RaidScribeDB end,
+  db = function() return RaidtraceDB end,
+  get = get,
+  set = function(k, v)
+    opt()[k] = v
+    if k == "autosave" and not v then saveAt = nil end
+  end,
+  snapChoices = SNAP_CHOICES,
+  status = status,
+  -- healing: the running fight, the last boss fight and the whole session (amount, overheal, unknown, heals, sp)
+  heal = function()
+    return { current = fight and fight.heal, currentLen = fight and (now() - fight.t0), currentBoss = fight and fight.boss,
+             last = session and session.lastFight, session = session and session.heal,
+             sessionZone = session and session.zone }
+  end,
+  lastSession = function()
+    local l = RaidtraceDB and RaidtraceDB.sessions
+    return l and l[table.getn(l)]
+  end,
+  recording = function() return session ~= nil end,
+  testMode = function() return testMode end,
+  setTest = setTest,
+  save = function() ReloadUI() end,
+  say = say,
+  -- for tests
+  fmtPattern = fmtPattern,
+  parseHeal = parseHeal,
 }
 
 -- ---------- slash ----------
-SLASH_RAIDSCRIBE1 = "/rs"
-SLASH_RAIDSCRIBE2 = "/raidscribe"
-SlashCmdList["RAIDSCRIBE"] = function(msg)
+SLASH_RAIDTRACE1 = "/rtrace"
+SLASH_RAIDTRACE2 = "/raidtrace"
+SlashCmdList["RAIDTRACE"] = function(msg)
   msg = string.lower(msg or "")
-  if msg == "markers on" or msg == "markers off" then
-    opt().markers = (msg == "markers on")
-    say("chat log markers " .. (opt().markers and "on" or "off") .. " (raids only).")
-  elseif msg == "chat on" or msg == "chat off" then
-    opt().chat = (msg == "chat on")
-    say("chat " .. (opt().chat and "on: raid warnings and raid leader chat are recorded and the chat log is switched on in instances (from the next zone-in)" or "off") .. ".")
-  elseif msg == "save" then
+  local _, _, cmd, arg = string.find(msg, "^(%S*)%s*(.-)$")
+  if cmd == "" or cmd == "options" or cmd == "o" then
+    if RaidtraceOptions_Toggle then RaidtraceOptions_Toggle() end
+  elseif cmd == "cons" or cmd == "c" then
+    RaidtraceCons_Toggle(arg == "pull" and "pull" or nil)
+  elseif cmd == "heal" or cmd == "h" then
+    RaidtraceHeal_Toggle(arg ~= "" and arg or nil)
+  elseif cmd == "save" then
     ReloadUI()
-  elseif msg == "test" then
-    testMode = not testMode
-    if testMode then
-      checkZone()
-      say("test mode on: recording here, every hostile mob you fight counts as a boss. /rs test again to stop.")
-    else
-      checkZone()
-      say("test mode off.")
-    end
-  elseif msg == "cons" or msg == "c" or msg == "cons pull" then
-    RaidScribeCons_Toggle(msg == "cons pull" and "pull" or nil)
-  elseif msg == "autosave on" or msg == "autosave off" then
-    opt().autosave = (msg == "autosave on")
-    if not opt().autosave then saveAt = nil end
-    say("autosave " .. (opt().autosave and "on: the UI reloads 8 s after each boss fight in a raid, once nobody is in combat" or "off") .. ".")
+  elseif cmd == "test" then
+    setTest(not testMode)
+    say(testMode and "test mode on: recording here, every hostile mob you fight counts as a boss. /rtrace test again to stop."
+      or "test mode off.")
+  elseif (cmd == "chat" or cmd == "markers" or cmd == "autosave" or cmd == "heals") and (arg == "on" or arg == "off") then
+    RaidtraceAPI.set(cmd, arg == "on")
+    say(cmd .. " " .. arg .. ".")
+  elseif cmd == "status" then
+    say(status())
   else
-    local n = table.getn(RaidScribeDB.sessions)
-    if session then
-      say(string.format("recording %s since %s, %d events%s. Combat log %s, chat log %s.", session.zone, session.start,
-        table.getn(session.ev), fight and (fight.boss and (", fighting " .. fight.boss) or ", in combat") or "",
-        LoggingCombat() and "on" or "off", LoggingChat() and "on" or "off"))
-    else
-      say("not in an instance; " .. n .. " sessions stored.")
-    end
-    say("/rs cons - consumables window: flask, elixirs, food, protection, scrolls, world buffs (now or at the last pull), with a text export")
-    say("/rs chat on|off - record players' raid warnings and raid leader chat, switch the chat log on (now " .. (opt().chat and "on" or "off") .. ")")
-    say("/rs markers on|off - whisper pull/end markers to yourself in raids (now " .. (opt().markers and "on" or "off") .. ")")
-    say("/rs save - write the data to disk now (reloads the UI)")
-    say("/rs test - record anywhere, every mob counts as a boss (for testing)")
-    say("/rs autosave on|off - reload the UI after each raid boss fight so a crash loses less (now " .. (opt().autosave and "on" or "off") .. ")")
+    say(status())
+    say("/rtrace - options window (everything is there)")
+    say("/rtrace heal - healing and overheal window (last fight, this fight, the whole session)")
+    say("/rtrace cons - consumables window, with an export for Discord")
+    say("/rtrace save - write the data to disk now (reloads the UI)")
+    say("/rtrace test - record anywhere, every mob counts as a boss (for testing)")
   end
 end

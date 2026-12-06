@@ -1,6 +1,6 @@
--- RaidScribe consumables window: who in the group wears which flask, elixirs, food, protection potion, scroll and
--- world buff, now or at the last pull, and a plain-text export to paste into Discord. /rs cons
--- Lua 5.0 subset (1.12) that also runs on 1.14. Reads buffs through RaidScribeAPI (RaidScribe.lua); never targets.
+-- Raidtrace consumables window: who in the group wears which flask, elixirs, food, protection potion, scroll and
+-- world buff, now or at the last pull, and a plain-text export to paste into Discord. /rtrace cons
+-- Lua 5.0 subset (1.12) that also runs on 1.14. Reads buffs through RaidtraceAPI (Raidtrace.lua); never targets.
 
 -- id, aura name (exactly as the game names the buff), category, short label
 local CATALOG = {
@@ -123,9 +123,9 @@ local function addAuras(row, list)
   end
 end
 
-local cache = {}   -- name -> RaidScribe's buff-read state (1.12 tooltip cache)
+local cache = {}   -- name -> Raidtrace's buff-read state (1.12 tooltip cache)
 local function rowsNow()
-  local API = RaidScribeAPI
+  local API = RaidtraceAPI
   local rows = {}
   local units = API.units()
   for i = 1, table.getn(units) do
@@ -151,7 +151,7 @@ end
 
 -- the last pull recorded: { boss, time, rows } from the AURAS ...|pull lines after the last PULL
 local function rowsLastPull()
-  local db = RaidScribeAPI.db()
+  local db = RaidtraceAPI.db()
   local sessions = db and db.sessions
   if not sessions then return nil end
   for s = table.getn(sessions), 1, -1 do
@@ -229,7 +229,7 @@ local function pad(s, w)
 end
 
 local function exportText(view, rows, title)
-  local lines = { "RaidScribe consumables: " .. title, (summary(rows)), "",
+  local lines = { "Raidtrace consumables: " .. title, (summary(rows)), "",
                   "Name         Flask | Elixirs | Food | Protection | Scrolls | World buffs" }
   local noFlask = {}
   for i = 1, table.getn(rows) do
@@ -275,7 +275,7 @@ end
 local function refresh()
   if not frame or not frame:IsShown() then return end
   local rows, title = current()
-  titleText:SetText("RaidScribe consumables - " .. title)
+  titleText:SetText("Raidtrace consumables - " .. title)
   frame:SetHeight(math.max(table.getn(rows), 1) * 13 + 76)
   header:SetText((summary(rows)))
   for i = 1, ROWS do
@@ -307,7 +307,7 @@ end
 local function showExport()
   local rows, title = current()
   if not exportFrame then
-    exportFrame = CreateFrame("Frame", "RaidScribeConsExport", UIParent, TEMPLATE)
+    exportFrame = CreateFrame("Frame", "RaidtraceConsExport", UIParent, TEMPLATE)
     exportFrame:SetWidth(560); exportFrame:SetHeight(400)
     exportFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     exportFrame:SetFrameStrata("DIALOG")
@@ -319,10 +319,10 @@ local function showExport()
     local hint = exportFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     hint:SetPoint("TOPLEFT", exportFrame, "TOPLEFT", 12, -12)
     hint:SetText("Ctrl+A, Ctrl+C, then paste into Discord. Escape closes.")
-    local scroll = CreateFrame("ScrollFrame", "RaidScribeConsExportScroll", exportFrame, "UIPanelScrollFrameTemplate")
+    local scroll = CreateFrame("ScrollFrame", "RaidtraceConsExportScroll", exportFrame, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", exportFrame, "TOPLEFT", 12, -32)
     scroll:SetPoint("BOTTOMRIGHT", exportFrame, "BOTTOMRIGHT", -32, 12)
-    local edit = CreateFrame("EditBox", "RaidScribeConsExportEdit", scroll)
+    local edit = CreateFrame("EditBox", "RaidtraceConsExportEdit", scroll)
     edit:SetMultiLine(true)
     edit:SetAutoFocus(true)
     edit:SetFontObject(ChatFontNormal)
@@ -340,7 +340,7 @@ end
 local function build()
   local width = NAME_WIDTH + 24
   for c = 1, table.getn(CATS) do width = width + CAT_WIDTH[CATS[c]] end
-  frame = CreateFrame("Frame", "RaidScribeConsFrame", UIParent, TEMPLATE)
+  frame = CreateFrame("Frame", "RaidtraceConsFrame", UIParent, TEMPLATE)
   frame:SetWidth(width); frame:SetHeight(ROWS * 13 + 92)
   frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
   frame:SetFrameStrata("HIGH")
@@ -351,7 +351,7 @@ local function build()
   frame:RegisterForDrag("LeftButton")
   frame:SetScript("OnDragStart", function() frame:StartMoving() end)
   frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
-  table.insert(UISpecialFrames, "RaidScribeConsFrame")   -- Escape closes it
+  table.insert(UISpecialFrames, "RaidtraceConsFrame")   -- Escape closes it
 
   titleText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   titleText:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -10)
@@ -415,8 +415,8 @@ local function build()
   end)
 end
 
-function RaidScribeCons_Toggle(which)
-  if not RaidScribeAPI then return end
+function RaidtraceCons_Toggle(which)
+  if not RaidtraceAPI then return end
   if not frame then build() end
   if which == "pull" then view = "pull" elseif which == "now" then view = "now" end
   if which or not frame:IsShown() then
@@ -429,5 +429,5 @@ function RaidScribeCons_Toggle(which)
 end
 
 -- for tests: the pure parts
-RaidScribeCons = { lookup = lookup, rowsNow = rowsNow, rowsLastPull = rowsLastPull, exportText = exportText,
+RaidtraceCons = { lookup = lookup, rowsNow = rowsNow, rowsLastPull = rowsLastPull, exportText = exportText,
                    summary = summary }
